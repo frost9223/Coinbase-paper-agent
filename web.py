@@ -1,12 +1,7 @@
 """On-demand paper trading page for Render."""
-from decimal import Decimal
-from sqlite3 import connect
-from contextlib import closing
-from urllib.error import URLError
+from flask import Flask, jsonify, render_template_string, url_for
 
-from flask import Flask, render_template_string, request
-
-from agent import PRODUCTS, paper_order, signal
+from agent import PRODUCTS, signal
 
 app = Flask(__name__)
 
@@ -27,30 +22,36 @@ PAGE = """
   select, button { font: inherit; padding: .6rem; border-radius: .5rem; }
   button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }
-  dd { margin: 0; font-variant-numeric: tabular-nums; }
+  dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  li { margin-bottom: .5rem; }
+  button:disabled { opacity: .6; }
 </style>
 <main>
   <h1>Coinbase Paper Trading</h1>
-  <p>Each check starts with $1,000 in simulated cash and uses the latest completed Coinbase candles.</p>
-  <form method="post">
+  <p>Each pair starts with $1,000 in simulated cash. This browser saves your balances and trades.</p>
+  <form id="paper-check">
     <label for="product">Trading pair</label>
     <select id="product" name="product">
       {% for pair in products %}
-      <option {% if pair == product %}selected{% endif %}>{{ pair }}</option>
+      <option>{{ pair }}</option>
       {% endfor %}
     </select>
-    <button type="submit">Run paper check</button>
+    <button type="submit" disabled>Run paper check</button>
   </form>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-  {% if result %}
-    <dl>
-      <dt>Signal</dt><dd>{{ result.side }}</dd>
-      <dt>Last close</dt><dd>${{ result.price }}</dd>
-      <dt>Simulated cash</dt><dd>${{ result.cash }}</dd>
-      <dt>Simulated units</dt><dd>{{ result.units }}</dd>
-    </dl>
-  {% endif %}
+  <noscript>Enable JavaScript to use the paper portfolio.</noscript>
+  <p id="status" role="status" aria-live="polite"></p>
+  <dl>
+    <dt>Signal</dt><dd id="signal">—</dd>
+    <dt>Last close</dt><dd id="price">—</dd>
+    <dt>Simulated cash</dt><dd id="cash">—</dd>
+    <dt>Simulated units</dt><dd id="units">—</dd>
+    <dt>Simulated equity</dt><dd id="equity">—</dd>
+  </dl>
+  <h2>Paper trades</h2>
+  <p id="empty-history">No trades for this pair yet.</p>
+  <ol id="history" aria-label="Most recent paper trades"></ol>
 </main>
+<script type="module" src="{{ script }}"></script>
 """
 
 
@@ -59,24 +60,18 @@ def health():
     return "ok"
 
 
-@app.route("/", methods=["GET", "POST"])
+@app.get("/")
 def dashboard():
-    product = request.form.get("product", PRODUCTS[0])
-    error = None
-    result = None
-    status = 200
-    if request.method == "POST":
-        if product not in PRODUCTS:
-            error, status = "Choose a listed trading pair.", 400
-        else:
-            try:
-                end, price, side = signal(product)
-            except (OSError, URLError, ValueError, KeyError):
-                error, status = "Coinbase market data is temporarily unavailable. Try again shortly.", 503
-            else:
-                with closing(connect(":memory:")) as db:
-                    db.execute("CREATE TABLE paper (product TEXT PRIMARY KEY, candle_end INTEGER, cash TEXT, units TEXT)")
-                    paper_order(db, product, end, side, price, Decimal("10"))
-                    cash, units = map(Decimal, db.execute("SELECT cash, units FROM paper").fetchone())
-                result = {"side": side, "price": f"{price:,.2f}", "cash": f"{cash:,.2f}", "units": f"{units:.8f}"}
-    return render_template_string(PAGE, products=PRODUCTS, product=product, error=error, result=result), status
+    return render_template_string(PAGE, products=PRODUCTS,
+                                  script=url_for("static", filename="paper.js"))
+
+
+@app.get("/signal/<product>")
+def market_signal(product):
+    if product not in PRODUCTS:
+        return jsonify(error="Choose a listed trading pair."), 400
+    try:
+        end, price, side = signal(product)
+    except (OSError, ValueError, KeyError):
+        return jsonify(error="Coinbase market data is temporarily unavailable. Try again shortly."), 503
+    return jsonify(end=end, price=str(price), side=side), 200, {"Cache-Control": "no-store"}
