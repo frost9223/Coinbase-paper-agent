@@ -1,8 +1,10 @@
 const FEE = 0.006;
 const BUY_SIZE = 10;
+const STARTING_CASH = 1000;
+const AUTO_INTERVAL = 30_000;
 
 export function newPortfolio() {
-    return { cash: 1000, units: 0, last: null, trades: [] };
+    return { cash: STARTING_CASH, units: 0, last: null, trades: [] };
 }
 
 function applyTrade(portfolio, candle, side, source) {
@@ -79,14 +81,23 @@ async function setup() {
     const form = document.querySelector("#paper-check");
     const pair = form.elements.product;
     const buttons = form.querySelectorAll("button");
+    const auto = document.querySelector("#auto-check");
+    auto.checked = false;
     const status = document.querySelector("#status");
     const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+    const signedCurrency = new Intl.NumberFormat(undefined, {
+        style: "currency", currency: "USD", signDisplay: "exceptZero"
+    });
     const render = ({ cash, units, last, mark = last, trades }) => {
         document.querySelector("#signal").textContent = last?.side ?? "—";
         document.querySelector("#price").textContent = mark ? currency.format(mark.price) : "—";
         document.querySelector("#cash").textContent = currency.format(cash);
         document.querySelector("#units").textContent = units.toFixed(8);
-        document.querySelector("#equity").textContent = mark ? currency.format(cash + units * mark.price) : "—";
+        const equity = cash + units * (mark?.price ?? 0);
+        document.querySelector("#candle-end").textContent = mark ?
+            new Date(mark.end * 1000).toLocaleString() : "—";
+        document.querySelector("#equity").textContent = currency.format(equity);
+        document.querySelector("#profit-loss").textContent = signedCurrency.format(equity - STARTING_CASH);
         document.querySelector("#empty-history").hidden = trades.length > 0;
         const rows = trades.slice(-20).reverse().map((trade) => {
             const row = document.createElement("li");
@@ -99,7 +110,13 @@ async function setup() {
 
     try {
         const database = await openLedger();
-        const run = async (action) => {
+        let busy = false;
+        let automaticRequest;
+        const run = async (action, automatic = false) => {
+            if (busy) return;
+            busy = true;
+            const controller = automatic ? new AbortController() : undefined;
+            if (automatic) automaticRequest = controller;
             const product = pair.value;
             pair.disabled = true;
             for (const button of buttons) button.disabled = true;
@@ -107,24 +124,49 @@ async function setup() {
             try {
                 let candle;
                 if (action) {
-                    const response = await fetch(`/signal/${encodeURIComponent(product)}`);
+                    const response = await fetch(`/signal/${encodeURIComponent(product)}`, {
+                        signal: controller?.signal
+                    });
                     const data = await response.json();
                     if (!response.ok) throw new Error(data.error || "Market data unavailable.");
                     candle = { ...data, price: Number(data.price) };
                 }
+                if (controller?.signal.aborted) return;
                 const result = await portfolioFor(database, product, candle, action);
                 render(result.portfolio);
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
             } catch (error) {
+                if (controller?.signal.aborted) {
+                    status.textContent = "";
+                    return;
+                }
                 status.textContent = error instanceof TypeError ? "Check your connection and try again." :
                     error?.message || "The paper portfolio could not be saved.";
             } finally {
+                busy = false;
+                if (automatic) automaticRequest = undefined;
                 pair.disabled = false;
                 for (const button of buttons) button.disabled = false;
             }
         };
         await run(false);
-        pair.addEventListener("change", () => run(false));
+        let timer;
+        const updateAuto = () => {
+            clearInterval(timer);
+            if (!auto.checked || document.hidden) {
+                automaticRequest?.abort();
+                return;
+            }
+            run("CHECK", true);
+            timer = setInterval(() => run("CHECK", true), AUTO_INTERVAL);
+        };
+        auto.disabled = false;
+        auto.addEventListener("change", updateAuto);
+        document.addEventListener("visibilitychange", updateAuto);
+        pair.addEventListener("change", async () => {
+            await run(false);
+            updateAuto();
+        });
         form.addEventListener("submit", (event) => {
             event.preventDefault();
             run(event.submitter?.value || "CHECK");
