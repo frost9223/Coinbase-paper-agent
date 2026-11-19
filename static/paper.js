@@ -7,13 +7,13 @@ export function newPortfolio() {
     return { cash: STARTING_CASH, units: 0, last: null, trades: [] };
 }
 
-function applyTrade(portfolio, candle, side, source) {
+function applyTrade(portfolio, candle, side, source, buySize = BUY_SIZE) {
     const { price, end } = candle;
     let { cash, units } = portfolio;
     let fill;
-    if (side === "BUY" && units === 0 && cash >= BUY_SIZE) {
-        units = BUY_SIZE / (price * (1 + FEE));
-        cash -= BUY_SIZE;
+    if (side === "BUY" && units === 0 && cash >= buySize) {
+        units = buySize / (price * (1 + FEE));
+        cash -= buySize;
         fill = units;
     } else if (side === "SELL" && units > 0) {
         fill = units;
@@ -32,16 +32,19 @@ export function applySignal(portfolio, candle) {
     return applyTrade({ ...portfolio, last: candle, mark: candle }, candle, candle.side, "Strategy");
 }
 
-export function applyManualTrade(portfolio, candle, action) {
+export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE) {
+    if (action === "BUY" && (!Number.isFinite(buySize) || buySize < 0.01)) {
+        return { portfolio, message: "Enter a buy amount of at least $0.01." };
+    }
     const mark = portfolio.mark ?? portfolio.last;
     if (mark && candle.end < mark.end) {
         return { portfolio, message: "A newer candle is already saved. Try again." };
     }
-    const updated = applyTrade(portfolio, candle, action, "Manual");
+    const updated = applyTrade(portfolio, candle, action, "Manual", buySize);
     if (updated === portfolio) {
         const message = action === "SELL" ? "There are no units to sell for this pair." :
             portfolio.units > 0 ? "This pair already has an open paper position." :
-                "You need $10 in simulated cash to buy.";
+                "The buy amount exceeds your simulated cash.";
         return { portfolio: { ...portfolio, mark: candle }, message };
     }
     return { portfolio: { ...updated, mark: candle },
@@ -57,7 +60,7 @@ function openLedger() {
     });
 }
 
-function portfolioFor(database, product, candle, action) {
+function portfolioFor(database, product, candle, action, buySize) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction("portfolios", candle ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
@@ -68,7 +71,7 @@ function portfolioFor(database, product, candle, action) {
             result = { portfolio };
             if (candle) {
                 result = action === "CHECK" ? { portfolio: applySignal(portfolio, candle) } :
-                    applyManualTrade(portfolio, candle, action);
+                    applyManualTrade(portfolio, candle, action, buySize);
                 store.put(result.portfolio, product);
             }
         };
@@ -80,6 +83,7 @@ function portfolioFor(database, product, candle, action) {
 async function setup() {
     const form = document.querySelector("#paper-check");
     const pair = form.elements.product;
+    const amount = form.elements.buyAmount;
     const buttons = form.querySelectorAll("button");
     const auto = document.querySelector("#auto-check");
     auto.checked = false;
@@ -114,11 +118,22 @@ async function setup() {
         let automaticRequest;
         const run = async (action, automatic = false) => {
             if (busy) return;
+            let buySize;
+            if (action === "BUY" && amount) {
+                const input = amount.value.trim();
+                buySize = Number(input);
+                if (!/^\d+(?:\.\d{1,2})?$/.test(input) || !Number.isFinite(buySize) || buySize < 0.01) {
+                    status.textContent = "Enter a USD amount of at least $0.01, with up to two decimal places.";
+                    amount.focus();
+                    return;
+                }
+            }
             busy = true;
             const controller = automatic ? new AbortController() : undefined;
             if (automatic) automaticRequest = controller;
             const product = pair.value;
             pair.disabled = true;
+            if (amount) amount.disabled = true;
             for (const button of buttons) button.disabled = true;
             status.textContent = action ? "Checking Coinbase…" : "";
             try {
@@ -132,7 +147,7 @@ async function setup() {
                     candle = { ...data, price: Number(data.price) };
                 }
                 if (controller?.signal.aborted) return;
-                const result = await portfolioFor(database, product, candle, action);
+                const result = await portfolioFor(database, product, candle, action, buySize);
                 render(result.portfolio);
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
             } catch (error) {
@@ -146,6 +161,7 @@ async function setup() {
                 busy = false;
                 if (automatic) automaticRequest = undefined;
                 pair.disabled = false;
+                if (amount) amount.disabled = false;
                 for (const button of buttons) button.disabled = false;
             }
         };
