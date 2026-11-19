@@ -75,3 +75,11 @@ Historical backtest compares the strategy against buy-and-hold over recent compl
 Estimates show paper units, the simulated fee, and order cost or net sale proceeds at the latest checked candle. An actual paper fill may use a newer close. Open positions show the remaining fee-inclusive cost basis and break-even price after the simulated sell fee. Equity ranges filter by the latest recorded timestamp. Drawdown measures the largest peak-to-trough drop among the selected recorded points.
 
 Download a JSON backup of both browser portfolios and their saved settings from Portfolio backup. To move it to another browser, choose the file, review the balances, and select Replace paper portfolios. This replaces the browser's current paper portfolios and turns off auto checks. Keep a backup of the current portfolios before replacing them.
+
+### Strategy controls and trade review
+
+Turn off **Allow strategy buys and sells** for a pair to record signals without taking crossover trades. Manual paper trades and saved exit rules continue to work. A trailing stop compares the latest checked close with the highest checked close since entry. Older open positions start tracking from their saved entry and latest mark. All exits use the checked close, which can differ from the threshold. Manual fills need the latest completed Coinbase candle. Strategy signals need a contiguous 21-candle window.
+
+Use the pair cards to compare the latest saved equity and P/L for both markets. The market chart has selectable ranges and candle inspection. Trade analytics show simulated fees, volume, and results for fully closed positions. Side and source filters narrow the display. CSV export includes all recorded fills for the selected pair.
+
+Historical backtests support 1-, 5-, and 15-minute candles and export their simulated fills. Closed-trade metrics include the simulated fees on both sides.

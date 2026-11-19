@@ -1,5 +1,5 @@
 import {
-    estimateManualTrade, executePaperTrade, openEntry, openPositionStats, positionProfitLoss
+    estimateManualTrade, executePaperTrade, openEntry, openPositionStats, positionProfitLoss, trackTrailingStop
 } from "./positions.js";
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
@@ -24,7 +24,8 @@ export function applySignal(portfolio, candle) {
     if (candle.end <= (portfolio.last?.end ?? 0) || candle.end < (portfolio.mark?.end ?? 0)) {
         return portfolio;
     }
-    const marked = { ...portfolio, last: candle, mark: candle };
+    const trailing = trackTrailingStop(portfolio, candle);
+    const marked = { ...trailing.portfolio, last: candle, mark: candle };
     const entry = openEntry(portfolio);
     const rules = portfolio.exitRules;
     if (portfolio.units > 0 && entry?.side === "BUY" && candle.end > entry.end && rules) {
@@ -37,6 +38,10 @@ export function applySignal(portfolio, candle) {
             return recordEquity(executePaperTrade(marked, candle, "SELL", "Take profit"));
         }
     }
+    if (trailing.triggered) {
+        return recordEquity(executePaperTrade(marked, candle, "SELL", "Trailing stop"));
+    }
+    if (rules?.strategyEnabled === false) return recordEquity(marked);
     return recordEquity(executePaperTrade(
         marked, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE
     ));
@@ -85,12 +90,12 @@ function portfolioFor(database, product, candle, action, buySize, sellPercent, e
             } else if (candle) {
                 if (action === "CHECK") {
                     const updated = applySignal(portfolio, candle);
-                    const source = updated.trades.at(-1)?.source;
-                    const exited = updated.trades.length > portfolio.trades.length &&
-                        (source === "Stop loss" || source === "Take profit");
+                    const fill = updated.trades.length > portfolio.trades.length ? updated.trades.at(-1) : undefined;
                     let message;
-                    if (exited) message = `${source} filled.`;
-                    else if (updated !== portfolio && candle.side === "BUY" && portfolio.units === 0 &&
+                    if (fill) message = fill.source === "Strategy" ?
+                        `Strategy ${fill.side.toLowerCase()} filled.` : `${fill.source} filled.`;
+                    else if (updated !== portfolio && portfolio.exitRules?.strategyEnabled !== false &&
+                        candle.side === "BUY" && portfolio.units === 0 &&
                         portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
                         message = "Strategy buy skipped because the amount exceeds your simulated cash.";
                     }
@@ -115,8 +120,9 @@ function parseBuySize(value) {
     return undefined;
 }
 
-async function fetchCandle(product, signal) {
-    const response = await fetch(`/signal/${encodeURIComponent(product)}`, { signal });
+async function fetchCandle(product, action, signal) {
+    const route = action === "CHECK" ? "signal" : "quote";
+    const response = await fetch(`/${route}/${encodeURIComponent(product)}`, { signal });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Market data unavailable.");
     return { ...data, price: Number(data.price) };
@@ -179,6 +185,10 @@ async function setup() {
         document.querySelector("#realized").textContent = signedCurrency.format(realized);
         document.querySelector("#unrealized").textContent = signedCurrency.format(unrealized);
         const position = openPositionStats(portfolio);
+        const trail = portfolio.exitRules?.trailingStop;
+        const peak = portfolio.trailingPeak ?? position?.entryPrice;
+        document.querySelector("#position-trailing").textContent = position && trail && peak ?
+            currency.format(peak * (1 - trail / 100)) : "—";
         document.querySelector("#position-entry").textContent = position ? currency.format(position.entryPrice) : "—";
         document.querySelector("#position-basis").textContent = position ? currency.format(position.costBasis) : "—";
         document.querySelector("#position-break-even").textContent = position ? currency.format(position.breakEvenPrice) : "—";
@@ -192,6 +202,15 @@ async function setup() {
         let restoring = false;
         let automaticRequest;
         let timer;
+        const refreshPairSummaries = async () => {
+            const totals = await Promise.all(products.map((product) => portfolioFor(database, product)));
+            totals.forEach(({ portfolio }, i) => {
+                const mark = portfolio.mark ?? portfolio.last;
+                const { equity, total } = positionProfitLoss(portfolio, mark?.price, STARTING_CASH);
+                document.querySelector(`[data-pair-summary="${products[i]}"] .pair-value`).textContent =
+                    `${currency.format(equity)} · ${signedCurrency.format(total)} P/L`;
+            });
+        };
         const setDisabled = (disabled) => {
             pair.disabled = sellPortion.disabled = amount.disabled = disabled;
             if (rulesFields) rulesFields.disabled = disabled;
@@ -215,7 +234,7 @@ async function setup() {
             status.textContent = action && !exitRules ? "Checking Coinbase…" : "";
             try {
                 const check = async (target) => {
-                    const candle = action && !exitRules ? await fetchCandle(target, controller?.signal) : undefined;
+                    const candle = action && !exitRules ? await fetchCandle(target, action, controller?.signal) : undefined;
                     if (controller?.signal.aborted) return;
                     return portfolioFor(database, target, candle, action, buySize, sellPercent, exitRules);
                 };
@@ -230,6 +249,7 @@ async function setup() {
                     status.textContent = results.map((result, i) => `${products[i]} · ${result.status === "fulfilled" ?
                         result.value?.message ?? "checked" : "check unavailable"}`).join("  |  ");
                     void refreshMarket(product);
+                    await refreshPairSummaries();
                     return;
                 }
 
@@ -238,12 +258,15 @@ async function setup() {
                 if (rulesForm && !action) {
                     rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
                     rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
+                    rulesForm.elements.trailingStop.value = result.portfolio.exitRules?.trailingStop ?? "";
+                    rulesForm.elements.strategyEnabled.checked = result.portfolio.exitRules?.strategyEnabled !== false;
                     rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
                     sellPortion.value = "100";
                 }
                 render(product, result.portfolio);
                 if (!exitRules) void refreshMarket(product);
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
+                await refreshPairSummaries();
             } catch (error) {
                 if (controller?.signal.aborted) {
                     status.textContent = "";
@@ -293,10 +316,12 @@ async function setup() {
         });
         rulesForm?.addEventListener("submit", (event) => {
             event.preventDefault();
-            const { stopLoss, takeProfit, strategyBuySize } = rulesForm.elements;
+            const { stopLoss, takeProfit, trailingStop, strategyBuySize, strategyEnabled } = rulesForm.elements;
             run("SAVE", false, {
                 stopLoss: stopLoss.value === "" ? null : stopLoss.valueAsNumber,
                 takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber,
+                trailingStop: trailingStop.value === "" ? null : trailingStop.valueAsNumber,
+                strategyEnabled: strategyEnabled.checked,
                 strategyBuySize: strategyBuySize.valueAsNumber
             });
         });

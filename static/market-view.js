@@ -11,7 +11,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
     hour: "numeric", minute: "2-digit",
 });
 
-function drawMarket(canvas, snapshot) {
+function drawMarket(canvas, snapshot, selected) {
     const bounds = canvas.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -78,63 +78,165 @@ function drawMarket(canvas, snapshot) {
         });
         ctx.stroke();
     }
+
+    if (selected !== undefined) {
+        const needle = x(selected);
+        ctx.strokeStyle = "#b8c7da";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(needle, top);
+        ctx.lineTo(needle, bottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const { key, color } of SERIES) {
+            const value = rows[selected][key];
+            if (value === null) continue;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(needle, y(Number(value)), 3, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+    return { left, right };
 }
 
 export function setupMarketView() {
     const canvas = document.querySelector("#price-chart");
     const summary = document.querySelector("#market-summary");
     const details = document.querySelector("#market-details");
+    const range = document.querySelector("#market-range");
+    const stats = document.querySelector("#market-stats");
+    const inspect = document.querySelector("#market-inspect");
     if (!canvas || !summary || !details) return async () => {};
 
+    const inspectHint = "Tap a candle or focus the chart and use the arrow keys.";
+    const percent = new Intl.NumberFormat(undefined, {
+        style: "percent", maximumFractionDigits: 2, signDisplay: "exceptZero",
+    });
+    const format = (value) => value === null ? "unavailable" : priceFormatter.format(value);
+    const describe = ({ close, fast, slow, end }) =>
+        `Close at ${timeFormatter.format(end * 1000)}: ${format(close)} · ` +
+        `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}`;
     let productInView;
+    let rangeInView;
     let shown;
+    let selected;
+    let plot;
     let revision = 0;
     const cache = new Map();
     const draw = () => {
-        if (shown) drawMarket(canvas, shown);
+        if (shown) plot = drawMarket(canvas, shown, selected);
+        if (inspect) {
+            const message = shown && selected !== undefined ?
+                describe(shown.series[selected]) : inspectHint;
+            if (inspect.textContent !== message) inspect.textContent = message;
+        }
     };
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(draw).observe(canvas);
     else window.addEventListener("resize", draw);
 
-    return async (product) => {
+    if (inspect) {
+        canvas.tabIndex = 0;
+        canvas.removeAttribute("aria-hidden");
+        canvas.setAttribute("aria-describedby", "market-inspect");
+        const point = (event) => {
+            if (!plot || !shown) return;
+            const offset = event.clientX - canvas.getBoundingClientRect().left;
+            const ratio = Math.min(1, Math.max(0, (offset - plot.left) / (plot.right - plot.left)));
+            const index = Math.round(ratio * (shown.series.length - 1));
+            if (index === selected) return;
+            selected = index;
+            draw();
+        };
+        canvas.addEventListener("pointerdown", point);
+        canvas.addEventListener("pointermove", (event) => {
+            if (event.pointerType === "mouse") point(event);
+        });
+        canvas.addEventListener("pointerleave", () => {
+            if (document.activeElement === canvas) return;
+            selected = undefined;
+            draw();
+        });
+        canvas.addEventListener("focus", () => {
+            if (!shown) return;
+            selected ??= shown.series.length - 1;
+            draw();
+        });
+        canvas.addEventListener("blur", () => {
+            selected = undefined;
+            draw();
+        });
+        canvas.addEventListener("keydown", (event) => {
+            if (!shown) return;
+            const last = shown.series.length - 1;
+            const i = selected ?? last;
+            switch (event.key) {
+            case "ArrowLeft": selected = Math.max(0, i - 1); break;
+            case "ArrowRight": selected = Math.min(last, i + 1); break;
+            case "Home": selected = 0; break;
+            case "End": selected = last; break;
+            case "Escape": selected = undefined; break;
+            default: return;
+            }
+            event.preventDefault();
+            draw();
+        });
+    }
+
+    const refresh = async (product) => {
         const requestRevision = ++revision;
-        if (productInView !== product) {
+        const minutes = range?.value || "60";
+        const key = `${product}:${minutes}`;
+        if (productInView !== product || rangeInView !== minutes) {
             productInView = product;
-            shown = undefined;
+            rangeInView = minutes;
+            shown = selected = plot = undefined;
             canvas.hidden = true;
             summary.textContent = "Loading Coinbase candles…";
             details.textContent = "";
+            if (stats) stats.textContent = "";
+            if (inspect) inspect.textContent = inspectHint;
         }
 
         try {
             const minute = Math.floor(Date.now() / MINUTE_MS);
-            let entry = cache.get(product);
+            let entry = cache.get(key);
             if (entry?.minute !== minute) {
-                const promise = fetch(`/market/${encodeURIComponent(product)}`).then((response) => {
+                const promise = fetch(`/market/${encodeURIComponent(product)}?minutes=${encodeURIComponent(minutes)}`).then((response) => {
                     if (!response.ok) throw new Error("Market data unavailable");
                     return response.json();
                 });
                 entry = { minute, promise };
-                cache.set(product, entry);
+                cache.set(key, entry);
             }
             const snapshot = await entry.promise.catch((error) => {
-                if (cache.get(product) === entry) cache.delete(product);
+                if (cache.get(key) === entry) cache.delete(key);
                 throw error;
             });
             if (requestRevision !== revision) return;
 
+            if (shown && selected !== undefined) {
+                const end = shown.series[selected].end;
+                const index = snapshot.series.findIndex((row) => row.end === end);
+                selected = index === -1 ? undefined : index;
+            }
             shown = snapshot;
             canvas.hidden = false;
             const latest = snapshot.series.findLast((row) => row.close !== null);
-            const { close, fast, slow, end } = latest;
-            const format = (value) => value === null ? "unavailable" : priceFormatter.format(value);
+
             const reason = snapshot.side === "BUY" ? "5-minute SMA crossed above the 20-minute SMA." :
                 snapshot.side === "SELL" ? "5-minute SMA crossed below the 20-minute SMA." :
                     `No crossover. The 5-minute SMA is ${snapshot.relationship} the 20-minute SMA.`;
             summary.textContent = snapshot.side ? `${snapshot.side} · ${reason}` :
                 "Signal unavailable. A crossover requires 21 consecutive completed candles.";
-            details.textContent = `Close at ${timeFormatter.format(end * 1000)}: ${format(close)} · ` +
-                `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}`;
+            details.textContent = describe(latest);
+            if (stats && snapshot.stats) {
+                const { high, low, change, available, expected } = snapshot.stats;
+                const coverage = available < expected ? ` · ${available}/${expected} candles available. Change uses the available closes.` : "";
+                const move = change === null ? "unavailable" : percent.format(Number(change) / 100);
+                stats.textContent = `High ${format(high)} · Low ${format(low)} · Close change ${move}${coverage}`;
+            }
             draw();
         } catch {
             if (requestRevision !== revision) return;
@@ -143,4 +245,8 @@ export function setupMarketView() {
                 "Coinbase chart data is temporarily unavailable.";
         }
     };
+    range?.addEventListener("change", () => {
+        if (productInView) void refresh(productInView);
+    });
+    return refresh;
 }

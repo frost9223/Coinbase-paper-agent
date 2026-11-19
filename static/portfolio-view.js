@@ -1,8 +1,43 @@
+import { PAPER_FEE } from "./positions.js";
+
 const USD = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+const SIGNED_USD = new Intl.NumberFormat(undefined, {
+    style: "currency", currency: "USD", signDisplay: "exceptZero"
+});
 const AXIS_USD = new Intl.NumberFormat(undefined, {
     style: "currency", currency: "USD", maximumFractionDigits: 2, minimumFractionDigits: 2
 });
 const PERCENT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
+
+export function tradeAnalytics(trades) {
+    let volume = 0;
+    let fees = 0;
+    let closed = 0;
+    let wins = 0;
+    let net = 0;
+    let remainingUnits = 0;
+    let positionNet = 0;
+
+    for (const { side, price, units } of trades) {
+        const gross = price * units;
+        const fee = gross * PAPER_FEE;
+        volume += gross;
+        fees += fee;
+        if (side === "BUY") {
+            remainingUnits = units;
+            positionNet = -gross - fee;
+            continue;
+        }
+        remainingUnits -= units;
+        positionNet += gross - fee;
+        if (remainingUnits === 0) {
+            closed += 1;
+            if (positionNet >= 0.005) wins += 1;
+            net += positionNet;
+        }
+    }
+    return { volume, fees, closed, wins, net };
+}
 
 function historyInRange(history, duration) {
     if (duration !== "3600" && duration !== "21600") return history;
@@ -121,6 +156,9 @@ export function setupPortfolioView() {
     const range = document.querySelector("#equity-range");
     const drawdown = document.querySelector("#equity-drawdown");
     const filter = document.querySelector("#trade-filter");
+    const sourceFilter = document.querySelector("#trade-source-filter");
+    const results = document.querySelector("#trade-results");
+    const costs = document.querySelector("#trade-costs");
     const exportButton = document.querySelector("#export-trades");
     const empty = document.querySelector("#empty-history");
     const list = document.querySelector("#history");
@@ -139,8 +177,10 @@ export function setupPortfolioView() {
         }
     };
     const renderTrades = () => {
-        const trades = filter.value === "ALL" ? current.trades :
-            current.trades.filter(({ side }) => side === filter.value);
+        const source = sourceFilter?.value ?? "ALL";
+        const trades = current.trades.filter((trade) =>
+            (filter.value === "ALL" || filter.value === trade.side) &&
+            (source === "ALL" || source === (trade.source ?? "Strategy")));
         const rows = trades.slice(-20).reverse().map((trade) => {
             const item = document.createElement("li");
             const time = new Date(trade.end * 1000).toLocaleString();
@@ -153,6 +193,7 @@ export function setupPortfolioView() {
         list.replaceChildren(...rows);
     };
     filter.addEventListener("change", renderTrades);
+    sourceFilter?.addEventListener("change", renderTrades);
     range?.addEventListener("change", renderChart);
     exportButton.addEventListener("click", () => downloadTrades(product, current.trades));
     new ResizeObserver(renderChart).observe(chart);
@@ -162,5 +203,14 @@ export function setupPortfolioView() {
         current = portfolio;
         renderChart();
         renderTrades();
+        const { volume, fees, closed, wins, net } = tradeAnalytics(portfolio.trades);
+        if (results) {
+            const winRate = closed ? PERCENT.format(wins / closed) : "—";
+            const rounds = closed === 1 ? "position closed" : "positions closed";
+            results.textContent = `${closed} ${rounds} · ${winRate} win rate · ${SIGNED_USD.format(net)} net P/L on closed positions`;
+        }
+        if (costs) {
+            costs.textContent = `${USD.format(fees)} in simulated fees · ${USD.format(volume)} in gross volume`;
+        }
     };
 }

@@ -1,7 +1,9 @@
 """On-demand paper trading page for Render."""
+import time
+
 from flask import Flask, jsonify, render_template_string, url_for
 
-from agent import PRODUCTS, signal
+from agent import MINUTE, PRODUCTS, positive, public, signal
 from backtest import backtest
 from market import market
 
@@ -20,6 +22,12 @@ PAGE = """
   body { margin: 0; padding: 1.5rem 1rem; background: #0e1523; color: #eff5ff;
          font: 1rem/1.5 system-ui, sans-serif; }
   main { max-width: 66rem; margin: auto; }
+  .pair-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .5rem; margin: 1rem 0; }
+  .pair-summary > div { padding: .7rem .85rem; background: #182338; border: 1px solid #30405a; border-radius: .65rem; }
+  .pair-summary strong, .pair-summary span { display: block; }
+  .pair-summary span { font-size: .875rem; color: #c5d3e8; }
+  #market-inspect { min-height: 1.5rem; }
+  canvas:focus-visible { outline: 2px solid #a9d3ff; outline-offset: 3px; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
   h1 { font-size: clamp(1.55rem, 5vw, 2rem); margin: 0; }
   h2 { font-size: 1.18rem; margin: 0 0 .7rem; }
@@ -72,6 +80,15 @@ PAGE = """
     <a href="{{ backtest_url }}">Historical backtest</a>
   </header>
   <p>Each pair starts with $1,000 in simulated cash. This browser saves your balances and trades.</p>
+  <section class="pair-summary" aria-label="Saved paper portfolios">
+    {% for pair in products %}
+    <div data-pair-summary="{{ pair }}">
+      <strong>{{ pair }}</strong>
+      <span>Equity and P/L at last check</span>
+      <span class="pair-value">—</span>
+    </div>
+    {% endfor %}
+  </section>
   <div class="dashboard">
   <div>
   <section class="panel" aria-labelledby="trade-controls">
@@ -141,7 +158,18 @@ PAGE = """
           <input id="take-profit" name="takeProfit" type="number" min="0.01" step="0.01" inputmode="decimal">
         </div>
       </div>
-      <p>Leave either exit field blank to turn it off. Rules use the entry price and the close of each candle you check.</p>
+      <div class="manual">
+        <div>
+          <label for="trailing-stop">Trailing stop (%)</label>
+          <input id="trailing-stop" name="trailingStop" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal">
+        </div>
+      </div>
+      <p>Blank exit fields are off. The trailing stop uses the highest close checked since entry. Exits fill at the checked close.</p>
+      <label for="strategy-enabled">
+        <input id="strategy-enabled" name="strategyEnabled" type="checkbox" checked>
+        Allow strategy buys and sells
+      </label>
+      <p>Turn this off to observe signals while keeping saved exit rules active.</p>
       <button type="submit">Save strategy settings</button>
     </fieldset>
   </form>
@@ -163,9 +191,17 @@ PAGE = """
   <div>
   <section class="panel market-panel" aria-labelledby="market-heading">
     <h2 id="market-heading">Coinbase price and moving averages</h2>
+    <label for="market-range">Market chart range</label>
+    <select id="market-range">
+      <option value="30">30 minutes</option>
+      <option value="60" selected>1 hour</option>
+      <option value="180">3 hours</option>
+    </select>
     <p id="market-summary"></p>
-    <canvas id="price-chart" aria-hidden="true"></canvas>
+    <canvas id="price-chart" aria-label="Coinbase close and moving averages" aria-describedby="market-inspect"></canvas>
     <p id="market-details"></p>
+    <p id="market-stats"></p>
+    <p id="market-inspect" aria-live="polite"></p>
     <p class="chart-key">
       <span style="--series:#eff5ff">Close</span>
       <span style="--series:#78e5bd">5-minute SMA</span>
@@ -187,6 +223,7 @@ PAGE = """
     <dt>Entry price</dt><dd id="position-entry">—</dd>
     <dt>Remaining cost basis</dt><dd id="position-basis">—</dd>
     <dt>Break-even after sell fee</dt><dd id="position-break-even">—</dd>
+    <dt>Trailing exit level</dt><dd id="position-trailing">—</dd>
   </dl>
   <h2>Equity over time</h2>
   <label for="equity-range">Equity range</label>
@@ -201,6 +238,8 @@ PAGE = """
   </section>
   <section class="panel history-panel" aria-labelledby="history-heading">
   <h2 id="history-heading">Paper trades</h2>
+  <p id="trade-results"></p>
+  <p id="trade-costs"></p>
   <div class="manual">
     <div>
       <label for="trade-filter">Filter trade side</label>
@@ -208,6 +247,17 @@ PAGE = """
         <option value="ALL">All trades</option>
         <option value="BUY">Buys</option>
         <option value="SELL">Sells</option>
+      </select>
+    </div>
+    <div>
+      <label for="trade-source-filter">Filter trade source</label>
+      <select id="trade-source-filter">
+        <option value="ALL">All sources</option>
+        <option value="Manual">Manual</option>
+        <option value="Strategy">Strategy</option>
+        <option value="Stop loss">Stop loss</option>
+        <option value="Take profit">Take profit</option>
+        <option value="Trailing stop">Trailing stop</option>
       </select>
     </div>
     <button id="export-trades" type="button" class="secondary" disabled>Download trades CSV</button>
@@ -231,7 +281,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="3"))
+                                  script=url_for("static", filename="paper.js", v="4"))
 
 
 @app.get("/signal/<product>")
@@ -243,3 +293,24 @@ def market_signal(product):
     except (OSError, ValueError, KeyError):
         return jsonify(error="Coinbase market data is temporarily unavailable. Try again shortly."), 503
     return jsonify(end=end, price=str(price), side=side), 200, {"Cache-Control": "no-store"}
+
+
+
+@app.get("/quote/<product>")
+def paper_quote(product):
+    if product not in PRODUCTS:
+        return jsonify(error="Choose a listed trading pair."), 400
+
+    end = int(time.time()) // MINUTE * MINUTE
+    start = end - MINUTE
+    try:
+        response = public(f"/{product}/candles", start=start - MINUTE, end=end,
+                          granularity="ONE_MINUTE", limit=3)
+        close = next((row["close"] for row in response["candles"]
+                      if int(row["start"]) == start), None)
+        price = positive(close) if close is not None else None
+    except (OSError, ValueError, KeyError, TypeError):
+        price = None
+    if price is None:
+        return jsonify(error="The latest completed Coinbase candle is unavailable. Try again shortly."), 503
+    return jsonify(end=end, price=str(price), side="HOLD"), 200, {"Cache-Control": "no-store"}

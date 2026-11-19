@@ -6,6 +6,21 @@ export function openEntry(portfolio) {
     return portfolio.trades.findLast((trade) => trade.side === "BUY");
 }
 
+export function trackTrailingStop(portfolio, candle) {
+    const entry = openEntry(portfolio);
+    if (!entry || candle.end <= entry.end) return { portfolio, triggered: false };
+
+    const previousMark = portfolio.mark ?? portfolio.last;
+    const previousPrice = previousMark?.end >= entry.end ? previousMark.price : entry.price;
+    const peak = Math.max(portfolio.trailingPeak ?? entry.price, previousPrice, candle.price);
+    const threshold = portfolio.exitRules?.trailingStop;
+    const drawdown = (peak - candle.price) / peak * 100;
+    return {
+        portfolio: peak === portfolio.trailingPeak ? portfolio : { ...portfolio, trailingPeak: peak },
+        triggered: Number.isFinite(threshold) && threshold > 0 && drawdown >= threshold - 1e-9
+    };
+}
+
 export function estimateManualTrade(portfolio, price, side, buySize, sellPercent = 100) {
     if (!Number.isFinite(price) || price <= 0) return null;
     if (side === "BUY" && portfolio.units === 0 && Number.isFinite(buySize) &&
@@ -29,7 +44,16 @@ export function executePaperTrade(portfolio, candle, side, source, buySize, sell
     const cash = portfolio.cash + cashChange;
     const units = side === "BUY" ? filledUnits : portfolio.units - filledUnits;
     const trade = { side, end: candle.end, price, units: filledUnits, source };
-    return { ...portfolio, cash, units, trades: [...portfolio.trades, trade] };
+    const updated = { ...portfolio, cash, units, trades: [...portfolio.trades, trade] };
+    if (side === "BUY") {
+        updated.trailingPeak = price;
+    } else if (units > 0) {
+        const { trailingPeak } = trackTrailingStop(portfolio, candle).portfolio;
+        if (trailingPeak !== undefined) updated.trailingPeak = trailingPeak;
+    } else {
+        delete updated.trailingPeak;
+    }
+    return updated;
 }
 
 export function openPositionStats(portfolio) {

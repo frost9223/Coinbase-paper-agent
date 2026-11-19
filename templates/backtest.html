@@ -17,6 +17,8 @@
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { padding: .45rem .2rem; border-bottom: 1px solid #42536e; text-align: right; }
   th:first-child { text-align: left; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: .5rem 1rem; font-variant-numeric: tabular-nums; }
+  dd { margin: 0; text-align: right; }
   .fills { overflow-x: auto; margin-bottom: 1.25rem; }
   .fills th, .fills td { white-space: nowrap; padding-inline: .4rem; }
   h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
@@ -24,7 +26,7 @@
 <main>
   <a href="/">Paper trading dashboard</a>
   <h1>Historical backtest</h1>
-  <p>Replay Coinbase one-minute candles and compare the moving-average strategy with buying once and holding.</p>
+  <p>Replay historical Coinbase candles and compare the moving-average strategy with buying once and holding.</p>
   <form method="post">
     <div>
       <label for="test-product">Trading pair</label>
@@ -35,10 +37,18 @@
       </select>
     </div>
     <div>
+      <label for="test-interval">Candle interval</label>
+      <select id="test-interval" name="interval">
+        {% for seconds, settings in intervals.items() %}
+          <option value="{{ seconds }}" {% if interval == seconds %}selected{% endif %}>{{ settings[0] }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
       <label for="test-window">Time window</label>
       <select id="test-window" name="window">
-        {% for minutes, label in windows.items() %}
-          <option value="{{ minutes }}" {% if window == minutes %}selected{% endif %}>{{ label }}</option>
+        {% for count in windows %}
+          <option value="{{ count }}" {% if window == count %}selected{% endif %}>{{ count }} candles</option>
         {% endfor %}
       </select>
     </div>
@@ -59,7 +69,7 @@
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if result %}
     <h2>{{ product }} results</h2>
-    <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available</p>
+    <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available · {{ intervals[interval][0] }} per candle</p>
     <table>
       <thead><tr><th scope="col">Metric</th><th scope="col">Strategy</th><th scope="col">Buy and hold</th></tr></thead>
       <tbody>
@@ -71,8 +81,16 @@
       </tbody>
     </table>
     <p>Max drawdown is the biggest percentage drop from a prior equity high, measured at candle closes.</p>
+    <h2>Closed trades</h2>
+    <dl>
+      <dt>Realized P/L (USD)</dt><dd>{{ "{:+,.2f}".format(result.realized_pnl) }}</dd>
+      <dt>Win rate</dt><dd>{{ "{:.1f}%".format(result.win_rate) if result.win_rate is not none else "—" }}</dd>
+      <dt>Profit factor</dt><dd>{{ "{:.2f}×".format(result.profit_factor) if result.profit_factor is not none else "—" }}</dd>
+    </dl>
+    <p>Win rate counts profitable closes after fees. Profit factor divides gains by losses and requires at least one losing trade.</p>
     <h2 id="fills-heading">Strategy fills</h2>
     {% if result.fills %}
+      <p><a href="data:text/csv;charset=utf-8;base64,{{ export }}" download="{{ product }}-backtest-fills.csv">Download fills CSV</a></p>
       <div class="fills" role="region" aria-labelledby="fills-heading" tabindex="0">
         <table aria-labelledby="fills-heading">
           <thead><tr><th scope="col">Time</th><th scope="col">Side</th><th scope="col">Reason</th><th scope="col">Units</th><th scope="col">Price (USD)</th></tr></thead>
@@ -95,7 +113,7 @@
     <summary>How fills and fees are modeled</summary>
     <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
     <p>The strategy calculates 5- and 20-period averages from completed closes. A new crossover signal requires 21 consecutive closes. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Crossovers and exit rules can fill at the next available candle’s open, which can differ from the trigger price. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
-    <p>Twenty earlier candles initialize the averages. The window ends one minute before the current candle starts to allow time for publication. The replay leaves your saved paper portfolio and exit rules untouched.</p>
+    <p>Twenty earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. The replay leaves your saved paper portfolio and exit rules untouched.</p>
   </details>
 </main>
 </html>

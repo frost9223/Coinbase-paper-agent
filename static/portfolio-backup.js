@@ -1,11 +1,11 @@
-import { PAPER_FEE } from "./positions.js";
+import { openEntry, PAPER_FEE } from "./positions.js";
 
 const FORMAT = "coinbase-paper-portfolios";
 const VERSION = 1;
 const MAX_BYTES = 16 * 1024 * 1024;
 const STARTING_CASH = 1000;
 const SIGNALS = ["BUY", "SELL", "HOLD"];
-const TRADE_SOURCES = ["Strategy", "Manual", "Stop loss", "Take profit"];
+const TRADE_SOURCES = ["Strategy", "Manual", "Stop loss", "Take profit", "Trailing stop"];
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 
 function record(value, allowed) {
@@ -32,9 +32,11 @@ function ruleAmount(value, max = Infinity) {
 }
 
 function validExitRules(value) {
-    return record(value, ["stopLoss", "takeProfit", "strategyBuySize"]) &&
+    return record(value, ["stopLoss", "takeProfit", "strategyBuySize", "trailingStop", "strategyEnabled"]) &&
         ruleAmount(value.stopLoss, 99.99) && ruleAmount(value.takeProfit) &&
-        (!Object.hasOwn(value, "strategyBuySize") || finite(value.strategyBuySize, 0.01));
+        (!Object.hasOwn(value, "strategyBuySize") || finite(value.strategyBuySize, 0.01)) &&
+        (!Object.hasOwn(value, "trailingStop") || ruleAmount(value.trailingStop, 99.99)) &&
+        (!Object.hasOwn(value, "strategyEnabled") || typeof value.strategyEnabled === "boolean");
 }
 
 function closeEnough(a, b) {
@@ -87,15 +89,17 @@ function validEquityHistory(history, mark) {
 
 function validPortfolio(portfolio) {
     if (portfolio === null) return true;
-    if (!record(portfolio, ["cash", "units", "last", "mark", "trades", "equityHistory", "exitRules"]) ||
+    if (!record(portfolio, ["cash", "units", "last", "mark", "trades", "equityHistory", "exitRules", "trailingPeak"]) ||
         !finite(portfolio.cash, 0) || !finite(portfolio.units, 0) ||
         (portfolio.last !== null && !candle(portfolio.last)) ||
         (Object.hasOwn(portfolio, "mark") && !candle(portfolio.mark)) ||
         (portfolio.last && portfolio.mark && portfolio.last.end > portfolio.mark.end) ||
         (Object.hasOwn(portfolio, "exitRules") && !validExitRules(portfolio.exitRules))) return false;
     const mark = portfolio.mark ?? portfolio.last;
-    return validTrades(portfolio, mark) &&
-        (!Object.hasOwn(portfolio, "equityHistory") || validEquityHistory(portfolio.equityHistory, mark));
+    if (!validTrades(portfolio, mark) ||
+        (Object.hasOwn(portfolio, "equityHistory") && !validEquityHistory(portfolio.equityHistory, mark))) return false;
+    return !Object.hasOwn(portfolio, "trailingPeak") ||
+        (portfolio.units > 0 && finite(portfolio.trailingPeak, openEntry(portfolio).price));
 }
 
 export function validateBackup(contents, products) {

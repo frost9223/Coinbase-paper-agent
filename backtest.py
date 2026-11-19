@@ -1,15 +1,23 @@
 """Compare historical paper strategy results with a buy-and-hold benchmark."""
 import time
+from base64 import b64encode
+from csv import writer
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+from io import StringIO
 
 from flask import Blueprint, render_template, request
 
 from agent import MINUTE, PRODUCTS, crossover, positive, public
 
 backtest = Blueprint("backtest", __name__)
-WINDOWS = {"60": "1 hour", "120": "2 hours", "240": "4 hours"}
+WINDOWS = ("60", "120", "240")
+INTERVALS = {
+    "60": ("1 minute", "ONE_MINUTE"),
+    "300": ("5 minutes", "FIVE_MINUTE"),
+    "900": ("15 minutes", "FIFTEEN_MINUTE"),
+}
 WARMUP = 20
 STARTING_CASH = Decimal("1000")
 ORDER_BUDGET = Decimal("10")
@@ -18,21 +26,22 @@ CENT = Decimal("0.01")
 
 
 @lru_cache(maxsize=12)
-def historical_prices(product, end, count):
-    start = end - (count + WARMUP) * MINUTE
+def historical_prices(product, end, count, interval="60"):
+    step = int(interval)
+    start = end - (count + WARMUP) * step
     response = public(f"/{product}/candles", start=start, end=end,
-                      granularity="ONE_MINUTE", limit=count + WARMUP + 1)
+                      granularity=INTERVALS[interval][1], limit=count + WARMUP + 1)
     candles = {}
     for row in response["candles"]:
         timestamp = int(row["start"])
         if start <= timestamp < end:
             candles[timestamp] = positive(row["open"]), positive(row["close"])
-    if not any(timestamp >= end - count * MINUTE for timestamp in candles):
+    if not any(timestamp >= end - count * step for timestamp in candles):
         raise ValueError("No candles in the selected window")
     return tuple((timestamp, *candles[timestamp]) for timestamp in sorted(candles))
 
 
-def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None):
+def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE):
     cash = STARTING_CASH
     units = Decimal(0)
     first = next(index for index, (timestamp, _, _) in enumerate(prices) if timestamp >= start)
@@ -41,7 +50,8 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     reason = "Crossover"
     entry = None
     fills = []
-    buys = sells = 0
+    buys = sells = wins = 0
+    gain = loss = Decimal(0)
     peak = STARTING_CASH
     drawdown = Decimal(0)
     hold_units = budget / (prices[first][1] * (1 + FEE))
@@ -52,7 +62,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     previous_timestamp = None
     consecutive = 0
     for index, (timestamp, opened, closed) in enumerate(prices):
-        consecutive = consecutive + 1 if previous_timestamp == timestamp - MINUTE else 1
+        consecutive = consecutive + 1 if previous_timestamp == timestamp - step else 1
         previous_timestamp = timestamp
         if index < first:
             continue
@@ -64,7 +74,14 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
             buys += 1
         elif pending == "SELL" and units > 0:
             filled_units = units
-            cash += units * opened * (1 - FEE)
+            proceeds = units * opened * (1 - FEE)
+            cash += proceeds
+            closed_pnl = proceeds - budget
+            if closed_pnl > 0:
+                gain += closed_pnl
+                wins += 1
+            elif closed_pnl < 0:
+                loss -= closed_pnl
             units = Decimal(0)
             entry = None
             sells += 1
@@ -94,11 +111,24 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         "drawdown": drawdown,
         "buys": buys,
         "sells": sells,
+        "realized_pnl": gain - loss,
+        "win_rate": Decimal(wins * 100) / sells if sells else None,
+        "profit_factor": gain / loss if loss else None,
         "fills": fills,
         "hold_equity": hold_equity,
         "hold_pnl": hold_equity - STARTING_CASH,
         "hold_drawdown": hold_drawdown,
     }
+
+
+def fills_csv(fills, product, step):
+    output = StringIO(newline="")
+    rows = writer(output)
+    rows.writerow(("timestamp_utc", "product", "candle_minutes", "side", "reason", "units", "price_usd"))
+    for fill in fills:
+        rows.writerow((fill["time"].isoformat(), product, step // MINUTE, fill["side"], fill["reason"],
+                       format(fill["units"], "f"), format(fill["price"], "f")))
+    return b64encode(output.getvalue().encode("utf-8")).decode("ascii")
 
 
 def read_amount(raw, name, maximum=None, optional=False):
@@ -121,15 +151,16 @@ def read_amount(raw, name, maximum=None, optional=False):
 def index():
     product = request.form.get("product", PRODUCTS[0])
     window = request.form.get("window", "240")
+    interval = request.form.get("interval", "60")
     budget_text = request.form.get("budget", str(ORDER_BUDGET))
     stop_text = request.form.get("stop_loss", "")
     profit_text = request.form.get("take_profit", "")
-    result = error = period = None
+    result = error = period = export = None
     status = 200
 
     if request.method == "POST":
-        if product not in PRODUCTS or window not in WINDOWS:
-            error = "Choose one of the listed pairs and time windows."
+        if product not in PRODUCTS or window not in WINDOWS or interval not in INTERVALS:
+            error = "Choose one of the listed pairs, candle intervals, and time windows."
             status = 400
         else:
             try:
@@ -141,19 +172,23 @@ def index():
                 status = 400
             else:
                 # Leave a completed minute for Coinbase to publish the most recent candle.
-                end = (int(time.time()) // MINUTE - 1) * MINUTE
+                step = int(interval)
+                end = (int(time.time()) - MINUTE) // step * step
                 count = int(window)
-                start = end - count * MINUTE
+                start = end - count * step
                 try:
-                    prices = historical_prices(product, end, count)
+                    prices = historical_prices(product, end, count, interval)
                 except (OSError, ValueError, KeyError, TypeError):
                     error = "Coinbase did not return usable candles. Try again shortly."
                     status = 503
                 else:
-                    result = simulate(prices, start, budget, stop_loss, take_profit)
+                    result = simulate(prices, start, budget, stop_loss, take_profit, step)
                     period = tuple(datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y %H:%M UTC")
                                    for t in (start, end))
+                    if result["fills"]:
+                        export = fills_csv(result["fills"], product, step)
 
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
                            window=window, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
-                           result=result, error=error, period=period), status
+                           intervals=INTERVALS, interval=interval, result=result, error=error, period=period,
+                           export=export), status

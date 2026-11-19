@@ -2,24 +2,26 @@
 
 import time
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from agent import MINUTE, PRODUCTS, crossover, positive, public
 
 market = Blueprint("market", __name__)
 DISPLAY_MINUTES = 60
+LOOKBACKS = {"30": 30, "60": 60, "180": 180}
 SLOW_WINDOW = 20
 FAST_WINDOW = 5
 
 
-def describe_candles(candles, end):
+def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
     """Keep visible gaps and require the same contiguous recent window as the agent."""
-    time_by_close = {
-        int(candle["start"]): positive(candle["close"]) for candle in candles
+    rows_by_start = {
+        int(candle["start"]): candle for candle in candles
         if int(candle["start"]) < end
     }
-    starts = range(end - (DISPLAY_MINUTES + SLOW_WINDOW - 1) * MINUTE, end, MINUTE)
-    prices = [time_by_close.get(start) for start in starts]
+    starts = range(end - (minutes + SLOW_WINDOW - 1) * MINUTE, end, MINUTE)
+    rows = [rows_by_start.get(start) for start in starts]
+    prices = [positive(row["close"]) if row is not None else None for row in rows]
     if all(close is None for close in prices[SLOW_WINDOW - 1:]):
         raise ValueError("No chart candles received")
 
@@ -42,7 +44,18 @@ def describe_candles(candles, end):
         side = crossover(signal_window)
         difference = sum(signal_window[-FAST_WINDOW:]) * 4 - sum(signal_window[-SLOW_WINDOW:])
         relationship = "above" if difference > 0 else "below" if difference < 0 else "equal to"
-    return {"end": end, "side": side, "relationship": relationship, "series": series}
+    available = [row for row in rows[-minutes:] if row is not None]
+    close_start = positive(available[0]["close"])
+    close_end = positive(available[-1]["close"])
+    has_range = all("high" in row and "low" in row for row in available)
+    stats = {
+        "available": len(available),
+        "expected": minutes,
+        "high": str(max(positive(row["high"]) for row in available)) if has_range else None,
+        "low": str(min(positive(row["low"]) for row in available)) if has_range else None,
+        "change": str((close_end - close_start) / close_start * 100) if len(available) > 1 else None,
+    }
+    return {"end": end, "side": side, "relationship": relationship, "series": series, "stats": stats}
 
 
 @market.get("/market/<product>")
@@ -50,12 +63,16 @@ def market_snapshot(product):
     if product not in PRODUCTS:
         return jsonify(error="Choose a listed trading pair."), 400
 
+    minutes = LOOKBACKS.get(request.args.get("minutes", str(DISPLAY_MINUTES)))
+    if minutes is None:
+        return jsonify(error="Choose a 30-, 60-, or 180-minute range."), 400
+
     end = int(time.time()) // MINUTE * MINUTE
-    length = DISPLAY_MINUTES + SLOW_WINDOW
+    length = minutes + SLOW_WINDOW
     try:
         response = public(f"/{product}/candles", start=end - length * MINUTE, end=end,
                           granularity="ONE_MINUTE", limit=length + 1)
-        snapshot = describe_candles(response["candles"], end)
+        snapshot = describe_candles(response["candles"], end, minutes)
     except (OSError, ValueError, KeyError, TypeError):
         return jsonify(error="Coinbase chart data is temporarily unavailable."), 503
     return jsonify(snapshot), 200, {"Cache-Control": "no-store"}
