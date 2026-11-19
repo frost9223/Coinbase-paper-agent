@@ -29,7 +29,20 @@ export function applySignal(portfolio, candle) {
     if (candle.end <= (portfolio.last?.end ?? 0) || candle.end < (portfolio.mark?.end ?? 0)) {
         return portfolio;
     }
-    return applyTrade({ ...portfolio, last: candle, mark: candle }, candle, candle.side, "Strategy");
+    const marked = { ...portfolio, last: candle, mark: candle };
+    const entry = portfolio.trades.at(-1);
+    const rules = portfolio.exitRules;
+    if (portfolio.units > 0 && entry?.side === "BUY" && candle.end > entry.end && rules) {
+        const change = (candle.price - entry.price) / entry.price * 100;
+        const tolerance = 1e-9; // Avoid missing an exact threshold due to floating-point rounding.
+        if (rules.stopLoss !== null && change <= -rules.stopLoss + tolerance) {
+            return applyTrade(marked, candle, "SELL", "Stop loss");
+        }
+        if (rules.takeProfit !== null && change >= rules.takeProfit - tolerance) {
+            return applyTrade(marked, candle, "SELL", "Take profit");
+        }
+    }
+    return applyTrade(marked, candle, candle.side, "Strategy");
 }
 
 export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE) {
@@ -60,18 +73,28 @@ function openLedger() {
     });
 }
 
-function portfolioFor(database, product, candle, action, buySize) {
+function portfolioFor(database, product, candle, action, buySize, exitRules) {
     return new Promise((resolve, reject) => {
-        const transaction = database.transaction("portfolios", candle ? "readwrite" : "readonly");
+        const transaction = database.transaction("portfolios", candle || exitRules ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
         const reading = store.get(product);
         let result;
         reading.onsuccess = () => {
             const portfolio = reading.result ?? newPortfolio();
             result = { portfolio };
-            if (candle) {
-                result = action === "CHECK" ? { portfolio: applySignal(portfolio, candle) } :
-                    applyManualTrade(portfolio, candle, action, buySize);
+            if (exitRules) {
+                result = { portfolio: { ...portfolio, exitRules }, message: "Exit rules saved." };
+                store.put(result.portfolio, product);
+            } else if (candle) {
+                if (action === "CHECK") {
+                    const updated = applySignal(portfolio, candle);
+                    const source = updated.trades.at(-1)?.source;
+                    const exited = updated.trades.length > portfolio.trades.length &&
+                        (source === "Stop loss" || source === "Take profit");
+                    result = { portfolio: updated, message: exited ? `${source} filled.` : undefined };
+                } else {
+                    result = applyManualTrade(portfolio, candle, action, buySize);
+                }
                 store.put(result.portfolio, product);
             }
         };
@@ -85,6 +108,8 @@ async function setup() {
     const pair = form.elements.product;
     const amount = form.elements.buyAmount;
     const buttons = form.querySelectorAll("button");
+    const rulesForm = document.querySelector("#exit-rules");
+    const rulesFields = rulesForm?.querySelector("fieldset");
     const auto = document.querySelector("#auto-check");
     auto.checked = false;
     const status = document.querySelector("#status");
@@ -116,7 +141,7 @@ async function setup() {
         const database = await openLedger();
         let busy = false;
         let automaticRequest;
-        const run = async (action, automatic = false) => {
+        const run = async (action, automatic = false, exitRules) => {
             if (busy) return;
             let buySize;
             if (action === "BUY" && amount) {
@@ -133,12 +158,13 @@ async function setup() {
             if (automatic) automaticRequest = controller;
             const product = pair.value;
             pair.disabled = true;
+            if (rulesFields) rulesFields.disabled = true;
             if (amount) amount.disabled = true;
             for (const button of buttons) button.disabled = true;
-            status.textContent = action ? "Checking Coinbase…" : "";
+            status.textContent = action && !exitRules ? "Checking Coinbase…" : "";
             try {
                 let candle;
-                if (action) {
+                if (action && !exitRules) {
                     const response = await fetch(`/signal/${encodeURIComponent(product)}`, {
                         signal: controller?.signal
                     });
@@ -147,8 +173,12 @@ async function setup() {
                     candle = { ...data, price: Number(data.price) };
                 }
                 if (controller?.signal.aborted) return;
-                const result = await portfolioFor(database, product, candle, action, buySize);
+                const result = await portfolioFor(database, product, candle, action, buySize, exitRules);
                 render(result.portfolio);
+                if (rulesForm && !action) {
+                    rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
+                    rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
+                }
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
             } catch (error) {
                 if (controller?.signal.aborted) {
@@ -161,6 +191,7 @@ async function setup() {
                 busy = false;
                 if (automatic) automaticRequest = undefined;
                 pair.disabled = false;
+                if (rulesFields) rulesFields.disabled = false;
                 if (amount) amount.disabled = false;
                 for (const button of buttons) button.disabled = false;
             }
@@ -182,6 +213,14 @@ async function setup() {
         pair.addEventListener("change", async () => {
             await run(false);
             updateAuto();
+        });
+        rulesForm?.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const { stopLoss, takeProfit } = rulesForm.elements;
+            run("SAVE", false, {
+                stopLoss: stopLoss.value === "" ? null : stopLoss.valueAsNumber,
+                takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber
+            });
         });
         form.addEventListener("submit", (event) => {
             event.preventDefault();
