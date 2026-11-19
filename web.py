@@ -27,6 +27,8 @@ PAGE = """
   .manual { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
   .auto { margin-top: 1rem; }
   .auto label { display: inline; }
+  .exit-rules { margin-top: 1rem; }
+  .exit-rules input { width: 8rem; padding: .5rem; font: inherit; }
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
 </style>
@@ -58,6 +60,23 @@ PAGE = """
     <label for="auto-check">Auto paper checks</label>
     <p id="auto-help">Checks the selected pair every 30 seconds while this page is visible. Reloading turns it off.</p>
   </div>
+  <form id="exit-rules" class="exit-rules">
+    <fieldset disabled>
+      <legend>Paper exit rules</legend>
+      <div class="manual">
+        <div>
+          <label for="stop-loss">Stop loss (%)</label>
+          <input id="stop-loss" name="stopLoss" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal">
+        </div>
+        <div>
+          <label for="take-profit">Take profit (%)</label>
+          <input id="take-profit" name="takeProfit" type="number" min="0.01" step="0.01" inputmode="decimal">
+        </div>
+      </div>
+      <p>Leave either field blank to turn it off. Rules use the entry price and the close of each candle you check.</p>
+      <button type="submit">Save exit rules</button>
+    </fieldset>
+  </form>
   <noscript>Enable JavaScript to use the paper portfolio.</noscript>
   <p id="status" role="status" aria-live="polite"></p>
   <dl>
