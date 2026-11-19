@@ -2,6 +2,23 @@ const USD = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD
 const AXIS_USD = new Intl.NumberFormat(undefined, {
     style: "currency", currency: "USD", maximumFractionDigits: 2, minimumFractionDigits: 2
 });
+const PERCENT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
+
+function historyInRange(history, duration) {
+    if (duration !== "3600" && duration !== "21600") return history;
+    const cutoff = (history.at(-1)?.end ?? 0) - Number(duration);
+    return history.filter(({ end }) => end >= cutoff);
+}
+
+function maximumDrawdown(history) {
+    let peak = 0;
+    let drop = 0;
+    for (const { equity } of history) {
+        peak = Math.max(peak, equity);
+        if (peak > 0) drop = Math.max(drop, (peak - equity) / peak);
+    }
+    return drop;
+}
 
 function quoteCell(value) {
     const text = String(value);
@@ -40,7 +57,7 @@ function drawEquity(canvas, history, summary) {
     const first = history[0];
     const last = history.at(-1);
     summary.textContent = history.length === 1 ?
-        `First recorded equity ${USD.format(first.equity)}. More checks will show changes over time.` :
+        `One recorded point at ${USD.format(first.equity)}.` :
         `${history.length} recorded points · ${USD.format(first.equity)} to ${USD.format(last.equity)}`;
 
     const box = canvas.getBoundingClientRect();
@@ -101,6 +118,8 @@ function drawEquity(canvas, history, summary) {
 export function setupPortfolioView() {
     const chart = document.querySelector("#equity-chart");
     const summary = document.querySelector("#equity-chart-summary");
+    const range = document.querySelector("#equity-range");
+    const drawdown = document.querySelector("#equity-drawdown");
     const filter = document.querySelector("#trade-filter");
     const exportButton = document.querySelector("#export-trades");
     const empty = document.querySelector("#empty-history");
@@ -111,7 +130,14 @@ export function setupPortfolioView() {
 
     let product;
     let current = { trades: [], equityHistory: [] };
-    const renderChart = () => drawEquity(chart, current.equityHistory ?? [], summary);
+    const renderChart = () => {
+        const history = historyInRange(current.equityHistory ?? [], range?.value);
+        drawEquity(chart, history, summary);
+        if (drawdown) {
+            const value = history.length < 2 ? "—" : PERCENT.format(maximumDrawdown(history));
+            drawdown.textContent = `Max drawdown in this range ${value}`;
+        }
+    };
     const renderTrades = () => {
         const trades = filter.value === "ALL" ? current.trades :
             current.trades.filter(({ side }) => side === filter.value);
@@ -127,6 +153,7 @@ export function setupPortfolioView() {
         list.replaceChildren(...rows);
     };
     filter.addEventListener("change", renderTrades);
+    range?.addEventListener("change", renderChart);
     exportButton.addEventListener("click", () => downloadTrades(product, current.trades));
     new ResizeObserver(renderChart).observe(chart);
 

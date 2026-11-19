@@ -1,6 +1,9 @@
-import { executePaperTrade, openEntry, positionProfitLoss } from "./positions.js";
+import {
+    estimateManualTrade, executePaperTrade, openEntry, openPositionStats, positionProfitLoss
+} from "./positions.js";
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
+import { setupPortfolioBackup } from "./portfolio-backup.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
 const AUTO_INTERVAL = 30_000;
@@ -103,6 +106,22 @@ function portfolioFor(database, product, candle, action, buySize, sellPercent, e
     });
 }
 
+function parseBuySize(value) {
+    const input = value.trim();
+    const amount = Number(input);
+    if (/^\d+(?:\.\d{1,2})?$/.test(input) && Number.isFinite(amount) && amount >= 0.01) {
+        return amount;
+    }
+    return undefined;
+}
+
+async function fetchCandle(product, signal) {
+    const response = await fetch(`/signal/${encodeURIComponent(product)}`, { signal });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Market data unavailable.");
+    return { ...data, price: Number(data.price) };
+}
+
 async function setup() {
     const form = document.querySelector("#paper-check");
     const pair = form.elements.product;
@@ -112,7 +131,10 @@ async function setup() {
     const rulesForm = document.querySelector("#exit-rules");
     const rulesFields = rulesForm?.querySelector("fieldset");
     const auto = document.querySelector("#auto-check");
+    const autoScope = document.querySelector("#auto-scope");
+    const products = [...pair.options].map(({ value }) => value);
     auto.checked = false;
+    autoScope.value = "selected";
     const status = document.querySelector("#status");
     const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
     const renderPortfolioView = setupPortfolioView();
@@ -120,7 +142,30 @@ async function setup() {
     const signedCurrency = new Intl.NumberFormat(undefined, {
         style: "currency", currency: "USD", signDisplay: "exceptZero"
     });
+    const estimate = document.querySelector("#order-estimate");
+    let displayedPortfolio;
+    const showEstimate = () => {
+        const portfolio = displayedPortfolio;
+        const price = (portfolio?.mark ?? portfolio?.last)?.price;
+        if (!price) {
+            estimate.textContent = "Run a paper check to see an estimate based on the latest checked close.";
+            return;
+        }
+
+        const side = portfolio.units > 0 ? "SELL" : "BUY";
+        const size = parseBuySize(amount.value);
+        const quote = estimateManualTrade(portfolio, price, side, size, Number(sellPortion.value));
+        if (!quote) {
+            estimate.textContent = "Enter a buy amount within your available paper cash to see an estimate.";
+            return;
+        }
+
+        const cash = currency.format(Math.abs(quote.cashChange));
+        const fee = currency.format(quote.fee);
+        estimate.textContent = `Estimated ${side.toLowerCase()} at the last checked close · ${quote.units.toFixed(8)} units · ${cash} ${side === "BUY" ? "total" : "net proceeds"} · ${fee} fee. A new candle can change the fill.`;
+    };
     const render = (product, portfolio) => {
+        displayedPortfolio = portfolio;
         const { cash, units, last, mark = last } = portfolio;
         document.querySelector("#signal").textContent = last?.side ?? "—";
         document.querySelector("#price").textContent = mark ? currency.format(mark.price) : "—";
@@ -133,54 +178,70 @@ async function setup() {
         document.querySelector("#profit-loss").textContent = signedCurrency.format(total);
         document.querySelector("#realized").textContent = signedCurrency.format(realized);
         document.querySelector("#unrealized").textContent = signedCurrency.format(unrealized);
+        const position = openPositionStats(portfolio);
+        document.querySelector("#position-entry").textContent = position ? currency.format(position.entryPrice) : "—";
+        document.querySelector("#position-basis").textContent = position ? currency.format(position.costBasis) : "—";
+        document.querySelector("#position-break-even").textContent = position ? currency.format(position.breakEvenPrice) : "—";
         renderPortfolioView(product, portfolio);
+        showEstimate();
     };
 
     try {
         const database = await openLedger();
-        let busy = false;
+        let activeRun;
+        let restoring = false;
         let automaticRequest;
+        let timer;
+        const setDisabled = (disabled) => {
+            pair.disabled = sellPortion.disabled = amount.disabled = disabled;
+            if (rulesFields) rulesFields.disabled = disabled;
+            for (const button of buttons) button.disabled = disabled;
+        };
         const run = async (action, automatic = false, exitRules) => {
-            if (busy) return;
-            let buySize;
-            if (action === "BUY" && amount) {
-                const input = amount.value.trim();
-                buySize = Number(input);
-                if (!/^\d+(?:\.\d{1,2})?$/.test(input) || !Number.isFinite(buySize) || buySize < 0.01) {
-                    status.textContent = "Enter a USD amount of at least $0.01, with up to two decimal places.";
-                    amount.focus();
-                    return;
-                }
+            if (activeRun || restoring) return;
+            const buySize = action === "BUY" ? parseBuySize(amount.value) : undefined;
+            if (action === "BUY" && buySize === undefined) {
+                status.textContent = "Enter a USD amount of at least $0.01, with up to two decimal places.";
+                amount.focus();
+                return;
             }
-            busy = true;
+            let finish;
+            activeRun = new Promise((resolve) => { finish = resolve; });
             const controller = automatic ? new AbortController() : undefined;
             if (automatic) automaticRequest = controller;
             const product = pair.value;
             const sellPercent = Number(sellPortion.value);
-            pair.disabled = sellPortion.disabled = true;
-            if (rulesFields) rulesFields.disabled = true;
-            if (amount) amount.disabled = true;
-            for (const button of buttons) button.disabled = true;
+            setDisabled(true);
             status.textContent = action && !exitRules ? "Checking Coinbase…" : "";
             try {
-                let candle;
-                if (action && !exitRules) {
-                    const response = await fetch(`/signal/${encodeURIComponent(product)}`, {
-                        signal: controller?.signal
+                const check = async (target) => {
+                    const candle = action && !exitRules ? await fetchCandle(target, controller?.signal) : undefined;
+                    if (controller?.signal.aborted) return;
+                    return portfolioFor(database, target, candle, action, buySize, sellPercent, exitRules);
+                };
+                if (automatic && autoScope.value === "all") {
+                    const results = await Promise.allSettled(products.map(check));
+                    if (controller.signal.aborted) return;
+                    results.forEach((result, i) => {
+                        if (result.status === "fulfilled" && result.value && products[i] === product) {
+                            render(product, result.value.portfolio);
+                        }
                     });
-                    const data = await response.json();
-                    if (!response.ok) throw new Error(data.error || "Market data unavailable.");
-                    candle = { ...data, price: Number(data.price) };
+                    status.textContent = results.map((result, i) => `${products[i]} · ${result.status === "fulfilled" ?
+                        result.value?.message ?? "checked" : "check unavailable"}`).join("  |  ");
+                    void refreshMarket(product);
+                    return;
                 }
-                if (controller?.signal.aborted) return;
-                const result = await portfolioFor(database, product, candle, action, buySize, sellPercent, exitRules);
-                render(product, result.portfolio);
+
+                const result = await check(product);
+                if (!result || controller?.signal.aborted) return;
                 if (rulesForm && !action) {
                     rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
                     rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
                     rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
                     sellPortion.value = "100";
                 }
+                render(product, result.portfolio);
                 if (!exitRules) void refreshMarket(product);
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
             } catch (error) {
@@ -191,27 +252,40 @@ async function setup() {
                 status.textContent = error instanceof TypeError ? "Check your connection and try again." :
                     error?.message || "The paper portfolio could not be saved.";
             } finally {
-                busy = false;
+                activeRun = undefined;
                 if (automatic) automaticRequest = undefined;
-                pair.disabled = sellPortion.disabled = false;
-                if (rulesFields) rulesFields.disabled = false;
-                if (amount) amount.disabled = false;
-                for (const button of buttons) button.disabled = false;
+                if (!restoring) setDisabled(false);
+                finish();
             }
         };
-        await run(false);
-        let timer;
         const updateAuto = () => {
             clearInterval(timer);
             if (!auto.checked || document.hidden) {
                 automaticRequest?.abort();
                 return;
             }
-            run("CHECK", true);
-            timer = setInterval(() => run("CHECK", true), AUTO_INTERVAL);
+            void run("CHECK", true);
+            timer = setInterval(() => { void run("CHECK", true); }, AUTO_INTERVAL);
         };
-        auto.disabled = false;
+        await run(false);
+        setupPortfolioBackup(database, products, () => run(false), async () => {
+            restoring = true;
+            auto.checked = false;
+            auto.disabled = autoScope.disabled = true;
+            updateAuto();
+            setDisabled(true);
+            await activeRun;
+            return () => {
+                restoring = false;
+                auto.disabled = autoScope.disabled = false;
+                setDisabled(false);
+            };
+        });
+        auto.disabled = autoScope.disabled = false;
+        amount.addEventListener("input", showEstimate);
+        sellPortion.addEventListener("change", showEstimate);
         auto.addEventListener("change", updateAuto);
+        autoScope.addEventListener("change", updateAuto);
         document.addEventListener("visibilitychange", updateAuto);
         pair.addEventListener("change", async () => {
             await run(false);

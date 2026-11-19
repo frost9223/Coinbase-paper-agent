@@ -11,11 +11,14 @@
   a { color: #a9d3ff; }
   form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: 1.25rem; }
   label { display: block; margin-bottom: .35rem; }
-  select, button { font: inherit; padding: .6rem; border-radius: .5rem; }
+  select, input, button { font: inherit; padding: .6rem; border-radius: .5rem; }
+  input { width: 9rem; }
   button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { padding: .45rem .2rem; border-bottom: 1px solid #42536e; text-align: right; }
   th:first-child { text-align: left; }
+  .fills { overflow-x: auto; margin-bottom: 1.25rem; }
+  .fills th, .fills td { white-space: nowrap; padding-inline: .4rem; }
   h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
 </style>
 <main>
@@ -39,6 +42,18 @@
         {% endfor %}
       </select>
     </div>
+    <div>
+      <label for="test-budget">Buy amount (USD)</label>
+      <input id="test-budget" name="budget" type="number" min="0.01" max="1000" step="0.01" inputmode="decimal" value="{{ budget }}" required>
+    </div>
+    <div>
+      <label for="test-stop">Stop loss (%)</label>
+      <input id="test-stop" name="stop_loss" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ stop_loss }}">
+    </div>
+    <div>
+      <label for="test-profit">Take profit (%)</label>
+      <input id="test-profit" name="take_profit" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ take_profit }}">
+    </div>
     <button type="submit">Run backtest</button>
   </form>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
@@ -56,12 +71,31 @@
       </tbody>
     </table>
     <p>Max drawdown is the biggest percentage drop from a prior equity high, measured at candle closes.</p>
+    <h2 id="fills-heading">Strategy fills</h2>
+    {% if result.fills %}
+      <div class="fills" role="region" aria-labelledby="fills-heading" tabindex="0">
+        <table aria-labelledby="fills-heading">
+          <thead><tr><th scope="col">Time</th><th scope="col">Side</th><th scope="col">Reason</th><th scope="col">Units</th><th scope="col">Price (USD)</th></tr></thead>
+          <tbody>
+            {% for fill in result.fills %}
+              <tr>
+                <th scope="row"><time datetime="{{ fill.time.isoformat() }}">{{ fill.time.strftime("%b %d %H:%M UTC") }}</time></th>
+                <td>{{ fill.side }}</td><td>{{ fill.reason }}</td>
+                <td>{{ "{:.8f}".format(fill.units) }}</td><td>{{ "{:,.2f}".format(fill.price) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p>No strategy fills in this window.</p>
+    {% endif %}
   {% endif %}
   <details>
     <summary>How fills and fees are modeled</summary>
-    <p>Each simulation starts with $1,000. The strategy can spend $10 per buy and holds one position at a time. The benchmark spends $10 at the first available candle’s open and holds through the end.</p>
-    <p>The strategy calculates 5- and 20-period averages from completed closes. A crossover can fill at the next available candle’s open. A new signal requires 21 consecutive closes, so some signals may be skipped when candles are missing. Each simulated fill includes a 0.6% fee. Open positions are valued at the final close without a hypothetical exit fee.</p>
-    <p>Twenty earlier candles initialize the averages. The window ends one minute before the current candle starts to allow time for publication. The replay uses the crossover alone and leaves your paper portfolio and exit rules untouched.</p>
+    <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
+    <p>The strategy calculates 5- and 20-period averages from completed closes. A new crossover signal requires 21 consecutive closes. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Crossovers and exit rules can fill at the next available candle’s open, which can differ from the trigger price. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
+    <p>Twenty earlier candles initialize the averages. The window ends one minute before the current candle starts to allow time for publication. The replay leaves your saved paper portfolio and exit rules untouched.</p>
   </details>
 </main>
 </html>

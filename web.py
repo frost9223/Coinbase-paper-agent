@@ -36,6 +36,7 @@ PAGE = """
     .market-panel { order: 2; }
     .settings-panel { order: 3; }
     .history-panel { order: 4; }
+    .backup-panel { order: 5; }
   }
   label { display: block; margin-bottom: .35rem; }
   select, button, input:not([type=checkbox]) { font: inherit; min-height: 2.75rem; padding: .55rem; border-radius: .5rem; }
@@ -49,7 +50,11 @@ PAGE = """
   .manual { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin-top: .75rem; }
   .manual p { margin: 0; }
   .auto { margin-top: 1rem; }
-  .auto label { display: inline; }
+  .auto label[for="auto-check"] { display: inline; }
+  .estimate { font-size: .9rem; min-height: 1.35rem; }
+  .backup-panel .manual > div { min-width: 0; max-width: 100%; }
+  #backup-file { width: 100%; }
+  #equity-range { margin-bottom: .75rem; }
   fieldset { border: 1px solid #536787; border-radius: .7rem; margin: 0; padding: .7rem; min-width: 0; }
   canvas:not([hidden]) { width: 100%; display: block; }
   #price-chart { height: clamp(12rem, 42vw, 18rem); }
@@ -98,12 +103,22 @@ PAGE = """
       </div>
       <button type="submit" value="SELL" class="secondary" disabled>Paper Sell</button>
     </div>
+    <p id="order-estimate" class="estimate"></p>
     <p>Trades use the latest completed candle and include a simulated 0.6% fee.</p>
   </form>
   <div class="auto">
     <input type="checkbox" id="auto-check" aria-describedby="auto-help" disabled>
     <label for="auto-check">Auto paper checks</label>
-    <p id="auto-help">Checks the selected pair every 30 seconds while this page is visible. Reloading turns it off.</p>
+    <div class="manual">
+      <div>
+        <label for="auto-scope">Auto-check pairs</label>
+        <select id="auto-scope" disabled>
+          <option value="selected">Selected pair</option>
+          <option value="all">BTC-USD and ETH-USD</option>
+        </select>
+      </div>
+    </div>
+    <p id="auto-help">Checks every 30 seconds while this page is visible. Reloading turns it off.</p>
   </div>
   <noscript>Enable JavaScript to use the paper portfolio.</noscript>
   <p id="status" role="status" aria-live="polite"></p>
@@ -131,6 +146,19 @@ PAGE = """
     </fieldset>
   </form>
   </section>
+  <section class="panel backup-panel" aria-labelledby="backup-heading">
+    <h2 id="backup-heading">Portfolio backup</h2>
+    <p>Save both paper portfolios, including trades, settings, and equity history, as a JSON file.</p>
+    <button id="backup-export" type="button" class="secondary" disabled>Download backup</button>
+    <div class="manual">
+      <div>
+        <label for="backup-file">Backup file</label>
+        <input id="backup-file" type="file" accept=".json,application/json" disabled>
+      </div>
+      <button id="backup-restore" type="button" class="secondary" disabled>Replace paper portfolios</button>
+    </div>
+    <p id="backup-status" role="status" aria-live="polite"></p>
+  </section>
   </div>
   <div>
   <section class="panel market-panel" aria-labelledby="market-heading">
@@ -156,8 +184,18 @@ PAGE = """
     <dt>Total P/L</dt><dd id="profit-loss">—</dd>
     <dt>Realized P/L</dt><dd id="realized">—</dd>
     <dt>Unrealized P/L</dt><dd id="unrealized">—</dd>
+    <dt>Entry price</dt><dd id="position-entry">—</dd>
+    <dt>Remaining cost basis</dt><dd id="position-basis">—</dd>
+    <dt>Break-even after sell fee</dt><dd id="position-break-even">—</dd>
   </dl>
   <h2>Equity over time</h2>
+  <label for="equity-range">Equity range</label>
+  <select id="equity-range">
+    <option value="all">All recorded</option>
+    <option value="3600">Last hour</option>
+    <option value="21600">Last 6 hours</option>
+  </select>
+  <p id="equity-drawdown"></p>
   <canvas id="equity-chart" role="img" aria-label="Equity over time" aria-describedby="equity-chart-summary"></canvas>
   <p id="equity-chart-summary"></p>
   </section>
@@ -193,7 +231,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="2"))
+                                  script=url_for("static", filename="paper.js", v="3"))
 
 
 @app.get("/signal/<product>")
