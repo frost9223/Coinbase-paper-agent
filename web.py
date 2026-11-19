@@ -45,6 +45,7 @@ PAGE = """
     .settings-panel { order: 3; }
     .history-panel { order: 4; }
     .backup-panel { order: 5; }
+    .limit-panel { order: 0; }
   }
   label { display: block; margin-bottom: .35rem; }
   select, button, input:not([type=checkbox]) { font: inherit; min-height: 2.75rem; padding: .55rem; border-radius: .5rem; }
@@ -54,7 +55,9 @@ PAGE = """
   .secondary { background: #263953; color: #eff5ff; border: 1px solid #536787; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: .45rem 1rem; }
   dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
-  #buy-amount, .exit-rules input { width: 8rem; max-width: 100%; }
+  #buy-amount, .exit-rules input:not([type=checkbox]), .limit-panel input { width: 8rem; max-width: 100%; }
+  .limit-panel summary { cursor: pointer; font-weight: 650; }
+  .limit-panel fieldset { margin-top: .65rem; }
   .manual { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin-top: .75rem; }
   .manual p { margin: 0; }
   .auto { margin-top: 1rem; }
@@ -140,6 +143,49 @@ PAGE = """
   <noscript>Enable JavaScript to use the paper portfolio.</noscript>
   <p id="status" role="status" aria-live="polite"></p>
   </section>
+  <section class="panel limit-panel" aria-labelledby="limit-heading">
+    <h2 id="limit-heading">Paper limit order</h2>
+    <p id="pending-limit">No limit order queued for this pair.</p>
+    <button id="cancel-limit" type="button" class="secondary" disabled hidden>Cancel limit order</button>
+    <details>
+      <summary>Queue a limit order</summary>
+      <p>A buy can fill at or below its limit. A sell can fill at or above it. The app checks later candle closes while you run paper checks.</p>
+      <form id="limit-order">
+        <fieldset disabled>
+          <legend>New simulated order</legend>
+          <div class="manual">
+            <div>
+              <label for="limit-side">Limit side</label>
+              <select id="limit-side" name="side">
+                <option value="BUY">Buy</option>
+                <option value="SELL">Sell</option>
+              </select>
+            </div>
+            <div>
+              <label for="limit-price">Limit price (USD)</label>
+              <input id="limit-price" name="limitPrice" type="number" min="0.01" step="0.01" inputmode="decimal" required>
+            </div>
+            <div id="limit-buy-fields">
+              <label for="limit-buy-size">Limit buy amount (USD)</label>
+              <input id="limit-buy-size" name="buySize" type="number" min="0.01" step="0.01" value="10.00" inputmode="decimal" required>
+            </div>
+            <div id="limit-sell-fields" hidden>
+              <label for="limit-sell-size">Position to sell at limit</label>
+              <select id="limit-sell-size" name="sellPercent" disabled>
+                <option value="25">25%</option>
+                <option value="50">50%</option>
+                <option value="75">75%</option>
+                <option value="100" selected>100%</option>
+              </select>
+            </div>
+          </div>
+          <p>One order per pair. Any other fill cancels it.</p>
+          <button id="queue-limit" type="submit">Queue paper limit</button>
+        </fieldset>
+      </form>
+    </details>
+    <p id="limit-status" role="status" aria-live="polite"></p>
+  </section>
   <section class="panel settings-panel">
   <form id="exit-rules" class="exit-rules">
     <fieldset disabled>
@@ -197,10 +243,15 @@ PAGE = """
       <option value="60" selected>1 hour</option>
       <option value="180">3 hours</option>
     </select>
+    <label for="market-show-averages">
+      <input type="checkbox" id="market-show-averages" checked>
+      Show moving averages
+    </label>
     <p id="market-summary"></p>
     <canvas id="price-chart" aria-label="Coinbase close and moving averages" aria-describedby="market-inspect"></canvas>
     <p id="market-details"></p>
     <p id="market-stats"></p>
+    <p id="market-volume"></p>
     <p id="market-inspect" aria-live="polite"></p>
     <p class="chart-key">
       <span style="--series:#eff5ff">Close</span>
@@ -258,12 +309,23 @@ PAGE = """
         <option value="Stop loss">Stop loss</option>
         <option value="Take profit">Take profit</option>
         <option value="Trailing stop">Trailing stop</option>
+        <option value="Limit order">Limit order</option>
+      </select>
+    </div>
+    <div>
+      <label for="trade-period">Trade date range</label>
+      <select id="trade-period">
+        <option value="ALL">All dates</option>
+        <option value="86400">Last 24 hours</option>
+        <option value="604800">Last 7 days</option>
       </select>
     </div>
     <button id="export-trades" type="button" class="secondary" disabled>Download trades CSV</button>
   </div>
   <p id="empty-history">No trades for this pair yet.</p>
+  <p id="trade-count"></p>
   <ol id="history" aria-label="Most recent paper trades"></ol>
+  <button id="trade-more" type="button" class="secondary" hidden>Show more trades</button>
   </section>
   </div>
   </div>
@@ -281,7 +343,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="4"))
+                                  script=url_for("static", filename="paper.js", v="5"))
 
 
 @app.get("/signal/<product>")

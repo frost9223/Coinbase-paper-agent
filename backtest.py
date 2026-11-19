@@ -23,6 +23,7 @@ STARTING_CASH = Decimal("1000")
 ORDER_BUDGET = Decimal("10")
 FEE = Decimal("0.006")
 CENT = Decimal("0.01")
+MAX_SLIPPAGE_BPS = Decimal("500")
 
 
 @lru_cache(maxsize=12)
@@ -41,7 +42,8 @@ def historical_prices(product, end, count, interval="60"):
     return tuple((timestamp, *candles[timestamp]) for timestamp in sorted(candles))
 
 
-def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE):
+def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE,
+             slippage_bps=Decimal(0)):
     cash = STARTING_CASH
     units = Decimal(0)
     first = next(index for index, (timestamp, _, _) in enumerate(prices) if timestamp >= start)
@@ -50,11 +52,15 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     reason = "Crossover"
     entry = None
     fills = []
+    equity_history = [(start, STARTING_CASH, STARTING_CASH)]
     buys = sells = wins = 0
     gain = loss = Decimal(0)
     peak = STARTING_CASH
     drawdown = Decimal(0)
-    hold_units = budget / (prices[first][1] * (1 + FEE))
+    slippage = slippage_bps / 10_000
+    buy_multiplier, sell_multiplier = 1 + slippage, 1 - slippage
+    hold_entry = prices[first][1] * buy_multiplier
+    hold_units = budget / (hold_entry * (1 + FEE))
     hold_cash = STARTING_CASH - budget
     hold_peak = STARTING_CASH
     hold_drawdown = Decimal(0)
@@ -69,12 +75,13 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         filled_units = Decimal(0)
         if pending == "BUY" and units == 0 and cash >= budget:
             cash -= budget
-            entry = opened
-            units = filled_units = budget / (opened * (1 + FEE))
+            fill_price = entry = opened * buy_multiplier
+            units = filled_units = budget / (fill_price * (1 + FEE))
             buys += 1
         elif pending == "SELL" and units > 0:
             filled_units = units
-            proceeds = units * opened * (1 - FEE)
+            fill_price = opened * sell_multiplier
+            proceeds = units * fill_price * (1 - FEE)
             cash += proceeds
             closed_pnl = proceeds - budget
             if closed_pnl > 0:
@@ -87,7 +94,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
             sells += 1
         if filled_units:
             fills.append({"time": datetime.fromtimestamp(timestamp, UTC), "side": pending,
-                          "reason": reason, "units": filled_units, "price": opened})
+                          "reason": reason, "units": filled_units, "price": fill_price})
 
         equity = cash + units * closed
         peak = max(peak, equity)
@@ -95,6 +102,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         hold_equity = hold_cash + hold_units * closed
         hold_peak = max(hold_peak, hold_equity)
         hold_drawdown = max(hold_drawdown, (hold_peak - hold_equity) / hold_peak * 100)
+        equity_history.append((timestamp + step, equity, hold_equity))
         pending = crossover(closes[index - WARMUP:index + 1]) if consecutive > WARMUP else "HOLD"
         reason = "Crossover"
         if entry is not None:
@@ -107,6 +115,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     return {
         "candles": len(prices) - first,
         "equity": equity,
+        "equity_history": equity_history,
         "pnl": equity - STARTING_CASH,
         "drawdown": drawdown,
         "buys": buys,
@@ -131,7 +140,7 @@ def fills_csv(fills, product, step):
     return b64encode(output.getvalue().encode("utf-8")).decode("ascii")
 
 
-def read_amount(raw, name, maximum=None, optional=False):
+def read_amount(raw, name, maximum=None, optional=False, *, minimum=CENT):
     raw = raw.strip()
     if not raw and optional:
         return None
@@ -139,9 +148,9 @@ def read_amount(raw, name, maximum=None, optional=False):
         value = Decimal(raw)
     except InvalidOperation as exc:
         raise ValueError(f"Enter a valid {name}.") from exc
-    if not value.is_finite() or value < CENT or (maximum is not None and value > maximum):
+    if not value.is_finite() or value < minimum or (maximum is not None and value > maximum):
         upper = f" and at most {maximum}" if maximum is not None else ""
-        raise ValueError(f"Enter a {name} of at least 0.01{upper}.")
+        raise ValueError(f"Enter a {name} of at least {minimum}{upper}.")
     if value.as_tuple().exponent < -2:
         raise ValueError(f"Use at most two decimal places for the {name}.")
     return value
@@ -155,6 +164,7 @@ def index():
     budget_text = request.form.get("budget", str(ORDER_BUDGET))
     stop_text = request.form.get("stop_loss", "")
     profit_text = request.form.get("take_profit", "")
+    slippage_text = request.form.get("slippage_bps", "0")
     result = error = period = export = None
     status = 200
 
@@ -167,6 +177,8 @@ def index():
                 budget = read_amount(budget_text, "buy amount", STARTING_CASH)
                 stop_loss = read_amount(stop_text, "stop-loss percentage", Decimal("99.99"), optional=True)
                 take_profit = read_amount(profit_text, "take-profit percentage", optional=True)
+                slippage_bps = read_amount(slippage_text, "slippage amount in basis points", MAX_SLIPPAGE_BPS,
+                                           optional=True, minimum=Decimal(0)) or Decimal(0)
             except ValueError as exc:
                 error = str(exc)
                 status = 400
@@ -182,7 +194,7 @@ def index():
                     error = "Coinbase did not return usable candles. Try again shortly."
                     status = 503
                 else:
-                    result = simulate(prices, start, budget, stop_loss, take_profit, step)
+                    result = simulate(prices, start, budget, stop_loss, take_profit, step, slippage_bps)
                     period = tuple(datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y %H:%M UTC")
                                    for t in (start, end))
                     if result["fills"]:
@@ -190,5 +202,6 @@ def index():
 
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
                            window=window, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
+                           slippage=slippage_text, max_slippage=MAX_SLIPPAGE_BPS,
                            intervals=INTERVALS, interval=interval, result=result, error=error, period=period,
                            export=export), status

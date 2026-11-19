@@ -1,6 +1,7 @@
 """Public Coinbase closes and moving averages for the paper dashboard."""
 
 import time
+from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, jsonify, request
 
@@ -11,6 +12,17 @@ DISPLAY_MINUTES = 60
 LOOKBACKS = {"30": 30, "60": 60, "180": 180}
 SLOW_WINDOW = 20
 FAST_WINDOW = 5
+
+
+def candle_volume(row):
+    """Accept zero-volume candles and tolerate older or incomplete feed rows."""
+    if row is None or row.get("volume") is None:
+        return None
+    try:
+        value = Decimal(str(row["volume"]))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() and value >= 0 else None
 
 
 def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
@@ -26,16 +38,21 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
         raise ValueError("No chart candles received")
 
     series = []
+    volumes = []
     for i in range(SLOW_WINDOW - 1, len(prices)):
         fast_window = prices[i - FAST_WINDOW + 1:i + 1]
         slow_window = prices[i - SLOW_WINDOW + 1:i + 1]
         fast = sum(fast_window) / FAST_WINDOW if None not in fast_window else None
         slow = sum(slow_window) / SLOW_WINDOW if None not in slow_window else None
+        volume = candle_volume(rows[i])
+        if volume is not None:
+            volumes.append(volume)
         series.append({
             "end": starts[i] + MINUTE,
             "close": str(prices[i]) if prices[i] is not None else None,
             "fast": str(fast) if fast is not None else None,
             "slow": str(slow) if slow is not None else None,
+            "volume": str(volume) if volume is not None else None,
         })
 
     side = relationship = None
@@ -51,6 +68,8 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
     stats = {
         "available": len(available),
         "expected": minutes,
+        "volume": str(sum(volumes)) if volumes else None,
+        "volume_available": len(volumes),
         "high": str(max(positive(row["high"]) for row in available)) if has_range else None,
         "low": str(min(positive(row["low"]) for row in available)) if has_range else None,
         "change": str((close_end - close_start) / close_start * 100) if len(available) > 1 else None,

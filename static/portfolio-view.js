@@ -8,6 +8,7 @@ const AXIS_USD = new Intl.NumberFormat(undefined, {
     style: "currency", currency: "USD", maximumFractionDigits: 2, minimumFractionDigits: 2
 });
 const PERCENT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
+const TRADE_PAGE_SIZE = 20;
 
 export function tradeAnalytics(trades) {
     let volume = 0;
@@ -157,6 +158,9 @@ export function setupPortfolioView() {
     const drawdown = document.querySelector("#equity-drawdown");
     const filter = document.querySelector("#trade-filter");
     const sourceFilter = document.querySelector("#trade-source-filter");
+    const periodFilter = document.querySelector("#trade-period");
+    const showMore = document.querySelector("#trade-more");
+    const tradeCount = document.querySelector("#trade-count");
     const results = document.querySelector("#trade-results");
     const costs = document.querySelector("#trade-costs");
     const exportButton = document.querySelector("#export-trades");
@@ -167,6 +171,7 @@ export function setupPortfolioView() {
     chart.style.height = "12rem";
 
     let product;
+    let tradeLimit = TRADE_PAGE_SIZE;
     let current = { trades: [], equityHistory: [] };
     const renderChart = () => {
         const history = historyInRange(current.equityHistory ?? [], range?.value);
@@ -178,10 +183,13 @@ export function setupPortfolioView() {
     };
     const renderTrades = () => {
         const source = sourceFilter?.value ?? "ALL";
+        const period = Number(periodFilter?.value);
+        const cutoff = Number.isFinite(period) ? Date.now() / 1000 - period : -Infinity;
         const trades = current.trades.filter((trade) =>
             (filter.value === "ALL" || filter.value === trade.side) &&
-            (source === "ALL" || source === (trade.source ?? "Strategy")));
-        const rows = trades.slice(-20).reverse().map((trade) => {
+            (source === "ALL" || source === (trade.source ?? "Strategy")) &&
+            trade.end >= cutoff);
+        const rows = trades.slice(-tradeLimit).reverse().map((trade) => {
             const item = document.createElement("li");
             const time = new Date(trade.end * 1000).toLocaleString();
             item.textContent = `${trade.source ?? "Strategy"} ${trade.side} ${trade.units.toFixed(8)} at ${USD.format(trade.price)} · ${time}`;
@@ -191,14 +199,29 @@ export function setupPortfolioView() {
         empty.textContent = current.trades.length ? "No trades match this filter." : "No trades for this pair yet.";
         exportButton.disabled = current.trades.length === 0;
         list.replaceChildren(...rows);
+        if (tradeCount) {
+            tradeCount.hidden = trades.length === 0;
+            tradeCount.textContent = `Showing ${rows.length} of ${trades.length} ${trades.length === 1 ? "fill" : "fills"}`;
+        }
+        if (showMore) showMore.hidden = rows.length >= trades.length;
     };
-    filter.addEventListener("change", renderTrades);
-    sourceFilter?.addEventListener("change", renderTrades);
+    const resetTradePage = () => {
+        tradeLimit = TRADE_PAGE_SIZE;
+        renderTrades();
+    };
+    filter.addEventListener("change", resetTradePage);
+    sourceFilter?.addEventListener("change", resetTradePage);
+    periodFilter?.addEventListener("change", resetTradePage);
+    showMore?.addEventListener("click", () => {
+        tradeLimit += TRADE_PAGE_SIZE;
+        renderTrades();
+    });
     range?.addEventListener("change", renderChart);
     exportButton.addEventListener("click", () => downloadTrades(product, current.trades));
     new ResizeObserver(renderChart).observe(chart);
 
     return (selectedProduct, portfolio) => {
+        if (selectedProduct !== product) tradeLimit = TRADE_PAGE_SIZE;
         product = selectedProduct;
         current = portfolio;
         renderChart();

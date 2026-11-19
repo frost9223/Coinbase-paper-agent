@@ -19,6 +19,11 @@
   th:first-child { text-align: left; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: .5rem 1rem; font-variant-numeric: tabular-nums; }
   dd { margin: 0; text-align: right; }
+  figure { margin: 1.25rem 0; }
+  .equity-canvas { display: block; width: 100%; height: clamp(12rem, 46vw, 17rem); }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; }
+  .chart-legend li::before { content: ""; display: inline-block; width: 1.5rem; margin-right: .35rem; vertical-align: middle; border-top: 3px solid #a9d3ff; }
+  .chart-legend li + li::before { border-top: 3px dashed #ffce86; }
   .fills { overflow-x: auto; margin-bottom: 1.25rem; }
   .fills th, .fills td { white-space: nowrap; padding-inline: .4rem; }
   h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
@@ -64,12 +69,95 @@
       <label for="test-profit">Take profit (%)</label>
       <input id="test-profit" name="take_profit" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ take_profit }}">
     </div>
+    <div>
+      <label for="test-slippage">Slippage (bps)</label>
+      <input id="test-slippage" name="slippage_bps" type="number" min="0" max="{{ max_slippage }}" step="0.01" inputmode="decimal" aria-describedby="slippage-note" value="{{ slippage }}">
+    </div>
     <button type="submit">Run backtest</button>
   </form>
+  <p id="slippage-note">10 basis points equals 0.10%. Slippage raises simulated buy prices and lowers simulated sell prices.</p>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if result %}
     <h2>{{ product }} results</h2>
     <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available · {{ intervals[interval][0] }} per candle</p>
+    <figure aria-labelledby="equity-heading">
+      <h3 id="equity-heading">Equity over time (USD)</h3>
+      <ul class="chart-legend" aria-label="Chart series"><li>Strategy</li><li>Buy and hold</li></ul>
+      <canvas class="equity-canvas" id="equity-chart" role="img" aria-labelledby="equity-heading" aria-describedby="equity-caption">
+        The table below summarizes both portfolios.
+      </canvas>
+      <figcaption id="equity-caption">Both start at $1,000. Strategy ends at ${{ "{:,.2f}".format(result.equity) }} and buy and hold ends at ${{ "{:,.2f}".format(result.hold_equity) }}. The chart marks each portfolio at available candle closes in UTC.</figcaption>
+    </figure>
+    <script type="application/json" id="equity-points">{{ result.equity_history | tojson }}</script>
+    <script>
+      const canvas = document.getElementById('equity-chart');
+      const ctx = canvas.getContext('2d');
+      const points = JSON.parse(document.getElementById('equity-points').textContent);
+      const money = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
+      const utc = new Intl.DateTimeFormat('en-US', {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC'
+      });
+
+      function drawEquity() {
+        const {width, height} = canvas.getBoundingClientRect();
+        if (!ctx || width === 0 || height === 0) return;
+        const pixelRatio = window.devicePixelRatio || 1;
+        canvas.width = Math.round(width * pixelRatio);
+        canvas.height = Math.round(height * pixelRatio);
+        ctx.scale(pixelRatio, pixelRatio);
+        ctx.font = '11px system-ui';
+        ctx.fillStyle = '#d9e5f6';
+
+        const values = points.flatMap(([, strategy, hold]) => [Number(strategy), Number(hold)]);
+        const low = Math.min(...values);
+        const high = Math.max(...values);
+        const middle = (low + high) / 2;
+        const span = Math.max(high - low, 1) * 1.12;
+        const chartHigh = middle + span / 2;
+        const ticks = Array.from({length: 4}, (_, index) => money.format(chartHigh - index * span / 3));
+        const left = Math.max(...ticks.map((label) => ctx.measureText(label).width)) + 8;
+        const right = width - 6;
+        const top = 9;
+        const bottom = height - 25;
+        const start = points[0][0];
+        const end = points.at(-1)[0];
+        const x = (time) => left + (time - start) / (end - start) * (right - left);
+        const y = (equity) => top + (chartHigh - equity) / span * (bottom - top);
+
+        ctx.strokeStyle = '#42536e';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ticks.forEach((label, index) => {
+          const line = top + index * (bottom - top) / 3;
+          ctx.beginPath();
+          ctx.moveTo(left, line);
+          ctx.lineTo(right, line);
+          ctx.stroke();
+          ctx.fillText(label, left - 5, line);
+        });
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
+        ctx.fillText(utc.format(start * 1000), left, bottom + 7);
+        ctx.textAlign = 'right';
+        ctx.fillText(utc.format(end * 1000), right, bottom + 7);
+
+        for (const [column, color, dash] of [[1, '#a9d3ff', []], [2, '#ffce86', [6, 4]]]) {
+          ctx.beginPath();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.setLineDash(dash);
+          points.forEach((point, index) => {
+            const px = x(point[0]);
+            const py = y(Number(point[column]));
+            if (index === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        }
+      }
+
+      new ResizeObserver(drawEquity).observe(canvas);
+    </script>
     <table>
       <thead><tr><th scope="col">Metric</th><th scope="col">Strategy</th><th scope="col">Buy and hold</th></tr></thead>
       <tbody>
@@ -112,7 +200,7 @@
   <details>
     <summary>How fills and fees are modeled</summary>
     <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
-    <p>The strategy calculates 5- and 20-period averages from completed closes. A new crossover signal requires 21 consecutive closes. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Crossovers and exit rules can fill at the next available candle’s open, which can differ from the trigger price. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
+    <p>The strategy calculates 5- and 20-period averages from completed closes. A new crossover signal requires 21 consecutive closes. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The benchmark buy uses the same slippage setting. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
     <p>Twenty earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. The replay leaves your saved paper portfolio and exit rules untouched.</p>
   </details>
 </main>

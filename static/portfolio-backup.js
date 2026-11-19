@@ -1,11 +1,12 @@
 import { openEntry, PAPER_FEE } from "./positions.js";
+import { isPendingLimitOrder } from "./limit-orders.js";
 
 const FORMAT = "coinbase-paper-portfolios";
 const VERSION = 1;
 const MAX_BYTES = 16 * 1024 * 1024;
 const STARTING_CASH = 1000;
 const SIGNALS = ["BUY", "SELL", "HOLD"];
-const TRADE_SOURCES = ["Strategy", "Manual", "Stop loss", "Take profit", "Trailing stop"];
+const TRADE_SOURCES = ["Strategy", "Manual", "Stop loss", "Take profit", "Trailing stop", "Limit order"];
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 
 function record(value, allowed) {
@@ -89,12 +90,17 @@ function validEquityHistory(history, mark) {
 
 function validPortfolio(portfolio) {
     if (portfolio === null) return true;
-    if (!record(portfolio, ["cash", "units", "last", "mark", "trades", "equityHistory", "exitRules", "trailingPeak"]) ||
+    if (!record(portfolio, ["cash", "units", "last", "mark", "trades", "equityHistory", "exitRules", "trailingPeak", "pendingLimitOrder"]) ||
         !finite(portfolio.cash, 0) || !finite(portfolio.units, 0) ||
         (portfolio.last !== null && !candle(portfolio.last)) ||
         (Object.hasOwn(portfolio, "mark") && !candle(portfolio.mark)) ||
         (portfolio.last && portfolio.mark && portfolio.last.end > portfolio.mark.end) ||
         (Object.hasOwn(portfolio, "exitRules") && !validExitRules(portfolio.exitRules))) return false;
+    const pending = portfolio.pendingLimitOrder;
+    if (Object.hasOwn(portfolio, "pendingLimitOrder") &&
+        (!isPendingLimitOrder(pending) || pending.placedAt > Math.floor(Date.now() / 1000) + 300 ||
+         (pending.side === "BUY" && (portfolio.units > 0 || pending.buySize > portfolio.cash)) ||
+         (pending.side === "SELL" && portfolio.units <= 0))) return false;
     const mark = portfolio.mark ?? portfolio.last;
     if (!validTrades(portfolio, mark) ||
         (Object.hasOwn(portfolio, "equityHistory") && !validEquityHistory(portfolio.equityHistory, mark))) return false;

@@ -4,6 +4,7 @@ import {
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
+import { cancelLimitOrder, checkLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
 const AUTO_INTERVAL = 30_000;
@@ -20,34 +21,47 @@ function recordEquity(portfolio) {
     return { ...portfolio, equityHistory: [...earlier.slice(-719), point] };
 }
 
-export function applySignal(portfolio, candle) {
-    if (candle.end <= (portfolio.last?.end ?? 0) || candle.end < (portfolio.mark?.end ?? 0)) {
-        return portfolio;
-    }
+function recordExternalFill(marked, candle, side, source, buySize) {
+    const result = executePaperTrade(marked, candle, side, source, buySize);
+    return recordEquity(result === marked ? marked : removeLimitOrder(result));
+}
+
+export function applySignal(portfolio, { signalAvailable = true, ...candle }) {
+    const lastMark = portfolio.mark ?? portfolio.last;
+    if (candle.end <= (portfolio.last?.end ?? 0) || candle.end < (lastMark?.end ?? 0) ||
+        (!signalAvailable && candle.end === lastMark?.end)) return portfolio;
+
     const trailing = trackTrailingStop(portfolio, candle);
-    const marked = { ...trailing.portfolio, last: candle, mark: candle };
+    const marked = { ...trailing.portfolio, mark: candle };
+    if (signalAvailable) marked.last = candle;
+    const previousFill = portfolio.trades.at(-1);
+    if (previousFill?.end === candle.end && previousFill.source !== "Manual") {
+        return recordEquity(marked);
+    }
+
     const entry = openEntry(portfolio);
     const rules = portfolio.exitRules;
-    if (portfolio.units > 0 && entry?.side === "BUY" && candle.end > entry.end && rules) {
+    if (entry?.side === "BUY" && candle.end > entry.end && rules) {
         const change = (candle.price - entry.price) / entry.price * 100;
         const tolerance = 1e-9; // Avoid missing an exact threshold due to floating-point rounding.
         if (rules.stopLoss !== null && change <= -rules.stopLoss + tolerance) {
-            return recordEquity(executePaperTrade(marked, candle, "SELL", "Stop loss"));
+            return recordExternalFill(marked, candle, "SELL", "Stop loss");
         }
         if (rules.takeProfit !== null && change >= rules.takeProfit - tolerance) {
-            return recordEquity(executePaperTrade(marked, candle, "SELL", "Take profit"));
+            return recordExternalFill(marked, candle, "SELL", "Take profit");
         }
     }
     if (trailing.triggered) {
-        return recordEquity(executePaperTrade(marked, candle, "SELL", "Trailing stop"));
+        return recordExternalFill(marked, candle, "SELL", "Trailing stop");
     }
-    if (rules?.strategyEnabled === false) return recordEquity(marked);
-    return recordEquity(executePaperTrade(
-        marked, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE
-    ));
+    const limit = checkLimitOrder(marked, candle);
+    if (limit.filled) return recordEquity(limit.portfolio);
+    if (!signalAvailable || rules?.strategyEnabled === false) return recordEquity(marked);
+    return recordExternalFill(marked, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE);
 }
 
-export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE, sellPercent = 100) {
+export function applyManualTrade(portfolio, { end, price, side }, action, buySize = BUY_SIZE, sellPercent = 100) {
+    const candle = { end, price, side };
     if (action === "BUY" && (!Number.isFinite(buySize) || buySize < 0.01)) {
         return { portfolio, message: "Enter a buy amount of at least $0.01." };
     }
@@ -62,7 +76,7 @@ export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE, 
                 "The buy amount exceeds your simulated cash.";
         return { portfolio: recordEquity({ ...portfolio, mark: candle }), message };
     }
-    return { portfolio: recordEquity({ ...updated, mark: candle }),
+    return { portfolio: recordEquity({ ...removeLimitOrder(updated), mark: candle }),
         message: action === "BUY" ? "Paper buy filled." : "Paper sell filled." };
 }
 
@@ -75,16 +89,19 @@ function openLedger() {
     });
 }
 
-function portfolioFor(database, product, candle, action, buySize, sellPercent, exitRules) {
+function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order } = {}) {
     return new Promise((resolve, reject) => {
-        const transaction = database.transaction("portfolios", candle || exitRules ? "readwrite" : "readonly");
+        const transaction = database.transaction("portfolios", candle || exitRules || order || action === "CANCEL" ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
         const reading = store.get(product);
         let result;
         reading.onsuccess = () => {
             const portfolio = reading.result ?? newPortfolio();
             result = { portfolio };
-            if (exitRules) {
+            if (action === "QUEUE" || action === "CANCEL") {
+                result = action === "QUEUE" ? placeLimitOrder(portfolio, order) : cancelLimitOrder(portfolio);
+                if (result.portfolio !== portfolio) store.put(result.portfolio, product);
+            } else if (exitRules) {
                 result = { portfolio: { ...portfolio, exitRules }, message: "Paper strategy settings saved." };
                 store.put(result.portfolio, product);
             } else if (candle) {
@@ -98,6 +115,9 @@ function portfolioFor(database, product, candle, action, buySize, sellPercent, e
                         candle.side === "BUY" && portfolio.units === 0 &&
                         portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
                         message = "Strategy buy skipped because the amount exceeds your simulated cash.";
+                    }
+                    if (!message && candle.signalAvailable === false) {
+                        message = "Price checked. Crossover signal unavailable.";
                     }
                     result = { portfolio: updated, message };
                 } else {
@@ -122,10 +142,13 @@ function parseBuySize(value) {
 
 async function fetchCandle(product, action, signal) {
     const route = action === "CHECK" ? "signal" : "quote";
-    const response = await fetch(`/${route}/${encodeURIComponent(product)}`, { signal });
+    const path = encodeURIComponent(product);
+    let response = await fetch(`/${route}/${path}`, { signal });
+    const priceOnly = action === "CHECK" && response.status === 503;
+    if (priceOnly) response = await fetch(`/quote/${path}`, { signal });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Market data unavailable.");
-    return { ...data, price: Number(data.price) };
+    return { ...data, price: Number(data.price), signalAvailable: !priceOnly };
 }
 
 async function setup() {
@@ -134,6 +157,18 @@ async function setup() {
     const amount = form.elements.buyAmount;
     const sellPortion = form.elements.sellPortion;
     const buttons = form.querySelectorAll("button");
+    const limitForm = document.querySelector("#limit-order");
+    const limitFields = limitForm.querySelector("fieldset");
+    const cancelLimit = document.querySelector("#cancel-limit");
+    const queueLimit = document.querySelector("#queue-limit");
+    const limitStatus = document.querySelector("#limit-status");
+    const updateLimitControls = () => {
+        const buy = limitForm.elements.side.value === "BUY";
+        document.querySelector("#limit-buy-fields").hidden = !buy;
+        document.querySelector("#limit-sell-fields").hidden = buy;
+        limitForm.elements.buySize.disabled = !buy;
+        limitForm.elements.sellPercent.disabled = buy;
+    };
     const rulesForm = document.querySelector("#exit-rules");
     const rulesFields = rulesForm?.querySelector("fieldset");
     const auto = document.querySelector("#auto-check");
@@ -173,7 +208,17 @@ async function setup() {
     const render = (product, portfolio) => {
         displayedPortfolio = portfolio;
         const { cash, units, last, mark = last } = portfolio;
-        document.querySelector("#signal").textContent = last?.side ?? "—";
+        document.querySelector("#signal").textContent = last?.end === mark?.end ? last?.side ?? "—" : "—";
+        const pending = portfolio.pendingLimitOrder;
+        if (pending) {
+            const magnitude = pending.side === "BUY" ? currency.format(pending.buySize) : `${pending.sellPercent}%`;
+            const relation = pending.side === "BUY" ? "at or below" : "at or above";
+            document.querySelector("#pending-limit").textContent =
+                `${pending.side} ${magnitude} · waiting for a later close ${relation} ${currency.format(pending.limitPrice)}.`;
+        } else {
+            document.querySelector("#pending-limit").textContent = "No limit order queued for this pair.";
+        }
+        cancelLimit.hidden = !pending;
         document.querySelector("#price").textContent = mark ? currency.format(mark.price) : "—";
         document.querySelector("#cash").textContent = currency.format(cash);
         document.querySelector("#units").textContent = units.toFixed(8);
@@ -212,11 +257,14 @@ async function setup() {
             });
         };
         const setDisabled = (disabled) => {
-            pair.disabled = sellPortion.disabled = amount.disabled = disabled;
+            pair.disabled = sellPortion.disabled = amount.disabled = limitFields.disabled = disabled;
+            const hasOrder = Boolean(displayedPortfolio?.pendingLimitOrder);
+            cancelLimit.disabled = disabled || !hasOrder;
+            queueLimit.disabled = disabled || hasOrder;
             if (rulesFields) rulesFields.disabled = disabled;
             for (const button of buttons) button.disabled = disabled;
         };
-        const run = async (action, automatic = false, exitRules) => {
+        const run = async (action, automatic = false, { exitRules, order } = {}) => {
             if (activeRun || restoring) return;
             const buySize = action === "BUY" ? parseBuySize(amount.value) : undefined;
             if (action === "BUY" && buySize === undefined) {
@@ -231,12 +279,14 @@ async function setup() {
             const product = pair.value;
             const sellPercent = Number(sellPortion.value);
             setDisabled(true);
-            status.textContent = action && !exitRules ? "Checking Coinbase…" : "";
+            const marketAction = action === "CHECK" || action === "BUY" || action === "SELL";
+            const limitAction = action === "QUEUE" || action === "CANCEL";
+            if (!limitAction) status.textContent = marketAction ? "Checking Coinbase…" : "";
             try {
                 const check = async (target) => {
-                    const candle = action && !exitRules ? await fetchCandle(target, action, controller?.signal) : undefined;
+                    const candle = marketAction ? await fetchCandle(target, action, controller?.signal) : undefined;
                     if (controller?.signal.aborted) return;
-                    return portfolioFor(database, target, candle, action, buySize, sellPercent, exitRules);
+                    return portfolioFor(database, target, { candle, action, buySize, sellPercent, exitRules, order });
                 };
                 if (automatic && autoScope.value === "all") {
                     const results = await Promise.allSettled(products.map(check));
@@ -262,17 +312,25 @@ async function setup() {
                     rulesForm.elements.strategyEnabled.checked = result.portfolio.exitRules?.strategyEnabled !== false;
                     rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
                     sellPortion.value = "100";
+                    limitForm.reset();
+                    updateLimitControls();
+                    limitStatus.textContent = "";
                 }
                 render(product, result.portfolio);
-                if (!exitRules) void refreshMarket(product);
-                status.textContent = result.message ?? (action ? "Paper check complete." : "");
+                if (marketAction || !action) void refreshMarket(product);
+                if (limitAction) {
+                    limitStatus.textContent = result.message ?? "";
+                } else {
+                    status.textContent = result.message ?? (action ? "Paper check complete." : "");
+                    if (marketAction) limitStatus.textContent = "";
+                }
                 await refreshPairSummaries();
             } catch (error) {
                 if (controller?.signal.aborted) {
                     status.textContent = "";
                     return;
                 }
-                status.textContent = error instanceof TypeError ? "Check your connection and try again." :
+                (limitAction ? limitStatus : status).textContent = error instanceof TypeError ? "Check your connection and try again." :
                     error?.message || "The paper portfolio could not be saved.";
             } finally {
                 activeRun = undefined;
@@ -314,16 +372,29 @@ async function setup() {
             await run(false);
             updateAuto();
         });
+        limitForm.elements.side.addEventListener("change", updateLimitControls);
+        limitForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const { side, limitPrice, buySize, sellPercent } = limitForm.elements;
+            void run("QUEUE", false, { order: {
+                side: side.value,
+                limitPrice: limitPrice.valueAsNumber,
+                buySize: buySize.valueAsNumber,
+                sellPercent: Number(sellPercent.value),
+                placedAt: Math.floor(Date.now() / 1000)
+            } });
+        });
+        cancelLimit.addEventListener("click", () => { void run("CANCEL"); });
         rulesForm?.addEventListener("submit", (event) => {
             event.preventDefault();
             const { stopLoss, takeProfit, trailingStop, strategyBuySize, strategyEnabled } = rulesForm.elements;
-            run("SAVE", false, {
+            run("SAVE", false, { exitRules: {
                 stopLoss: stopLoss.value === "" ? null : stopLoss.valueAsNumber,
                 takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber,
                 trailingStop: trailingStop.value === "" ? null : trailingStop.valueAsNumber,
                 strategyEnabled: strategyEnabled.checked,
                 strategyBuySize: strategyBuySize.valueAsNumber
-            });
+            } });
         });
         form.addEventListener("submit", (event) => {
             event.preventDefault();

@@ -83,3 +83,11 @@ Turn off **Allow strategy buys and sells** for a pair to record signals without 
 Use the pair cards to compare the latest saved equity and P/L for both markets. The market chart has selectable ranges and candle inspection. Trade analytics show simulated fees, volume, and results for fully closed positions. Side and source filters narrow the display. CSV export includes all recorded fills for the selected pair.
 
 Historical backtests support 1-, 5-, and 15-minute candles and export their simulated fills. Closed-trade metrics include the simulated fees on both sides.
+
+### Simulated limit orders
+
+You can queue one limit order per pair. A buy uses a dollar amount and a sell uses a percentage of your position. Orders are evaluated against later completed candle closes when you run a paper check. If the close meets the limit, the simulator fills at that closing price with the usual fee. Saved exits take priority over limit orders, and limit orders take priority over crossover trades. Another fill cancels the pending order. You can cancel it from the dashboard, and pending orders travel with JSON backups.
+
+When Coinbase returns the latest completed close but the crossover window is incomplete, paper checks can still evaluate saved exits and pending limit orders. Crossover trades wait for a complete signal. These browser-based checks run only while you check manually or keep auto checks active on the visible page.
+
+Historical backtests support optional slippage in basis points and show each strategy's equity over time. The market chart displays Coinbase volume where available. Trade history supports date filtering and paging.

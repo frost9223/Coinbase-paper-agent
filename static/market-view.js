@@ -11,7 +11,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
     hour: "numeric", minute: "2-digit",
 });
 
-function drawMarket(canvas, snapshot, selected) {
+function drawMarket(canvas, snapshot, selected, showAverages) {
     const bounds = canvas.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -22,7 +22,8 @@ function drawMarket(canvas, snapshot, selected) {
     ctx.scale(ratio, ratio);
 
     const rows = snapshot.series;
-    const values = rows.flatMap((row) => SERIES.flatMap(({ key }) =>
+    const visibleSeries = showAverages ? SERIES : SERIES.slice(0, 1);
+    const values = rows.flatMap((row) => visibleSeries.flatMap(({ key }) =>
         row[key] === null ? [] : [Number(row[key])]));
     const rawLow = Math.min(...values);
     const rawHigh = Math.max(...values);
@@ -30,7 +31,10 @@ function drawMarket(canvas, snapshot, selected) {
     const low = Math.max(0, rawLow - padding);
     const high = rawHigh + padding;
     const top = 10;
-    const bottom = bounds.height - 22;
+    const volumeBottom = bounds.height - 22;
+    const peakVolume = Math.max(...rows.map((row) => Number(row.volume ?? 0)));
+    const volumeHeight = peakVolume > 0 ? 28 : 0;
+    const bottom = volumeBottom - volumeHeight - (volumeHeight ? 5 : 0);
     const right = bounds.width - 8;
 
     ctx.font = "11px system-ui, sans-serif";
@@ -62,7 +66,7 @@ function drawMarket(canvas, snapshot, selected) {
     ctx.textAlign = "right";
     ctx.fillText(timeFormatter.format(rows[last].end * 1000), right, bounds.height);
 
-    for (const { key, color } of SERIES) {
+    for (const { key, color } of visibleSeries) {
         let drawing = false;
         ctx.strokeStyle = color;
         ctx.lineWidth = key === "close" ? 1.8 : 1.4;
@@ -79,6 +83,20 @@ function drawMarket(canvas, snapshot, selected) {
         ctx.stroke();
     }
 
+    if (volumeHeight) {
+        ctx.fillStyle = "#b8c7da";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Volume", left - 5, volumeBottom - volumeHeight / 2);
+        const width = Math.max(1, (right - left) / rows.length * 0.75);
+        rows.forEach((row, i) => {
+            const height = Number(row.volume ?? 0) / peakVolume * volumeHeight;
+            if (!height) return;
+            ctx.fillStyle = i === selected ? "#78e5bd" : "rgba(120, 229, 189, .42)";
+            ctx.fillRect(x(i) - width / 2, volumeBottom - height, width, height);
+        });
+    }
+
     if (selected !== undefined) {
         const needle = x(selected);
         ctx.strokeStyle = "#b8c7da";
@@ -86,10 +104,10 @@ function drawMarket(canvas, snapshot, selected) {
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
         ctx.moveTo(needle, top);
-        ctx.lineTo(needle, bottom);
+        ctx.lineTo(needle, volumeBottom);
         ctx.stroke();
         ctx.setLineDash([]);
-        for (const { key, color } of SERIES) {
+        for (const { key, color } of visibleSeries) {
             const value = rows[selected][key];
             if (value === null) continue;
             ctx.fillStyle = color;
@@ -108,6 +126,8 @@ export function setupMarketView() {
     const range = document.querySelector("#market-range");
     const stats = document.querySelector("#market-stats");
     const inspect = document.querySelector("#market-inspect");
+    const averages = document.querySelector("#market-show-averages");
+    const volumeSummary = document.querySelector("#market-volume");
     if (!canvas || !summary || !details) return async () => {};
 
     const inspectHint = "Tap a candle or focus the chart and use the arrow keys.";
@@ -115,9 +135,13 @@ export function setupMarketView() {
         style: "percent", maximumFractionDigits: 2, signDisplay: "exceptZero",
     });
     const format = (value) => value === null ? "unavailable" : priceFormatter.format(value);
-    const describe = ({ close, fast, slow, end }) =>
-        `Close at ${timeFormatter.format(end * 1000)}: ${format(close)} · ` +
-        `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}`;
+    const volumeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
+    const describe = ({ close, fast, slow, end, volume }) => {
+        const volumeText = volume == null ? "" :
+            ` · Volume ${volumeFormatter.format(volume)} ${productInView.split("-")[0]}`;
+        return `Close at ${timeFormatter.format(end * 1000)}: ${format(close)} · ` +
+            `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}${volumeText}`;
+    };
     let productInView;
     let rangeInView;
     let shown;
@@ -126,7 +150,7 @@ export function setupMarketView() {
     let revision = 0;
     const cache = new Map();
     const draw = () => {
-        if (shown) plot = drawMarket(canvas, shown, selected);
+        if (shown) plot = drawMarket(canvas, shown, selected, averages?.checked ?? true);
         if (inspect) {
             const message = shown && selected !== undefined ?
                 describe(shown.series[selected]) : inspectHint;
@@ -135,6 +159,8 @@ export function setupMarketView() {
     };
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(draw).observe(canvas);
     else window.addEventListener("resize", draw);
+
+    averages?.addEventListener("change", draw);
 
     if (inspect) {
         canvas.tabIndex = 0;
@@ -196,6 +222,7 @@ export function setupMarketView() {
             summary.textContent = "Loading Coinbase candles…";
             details.textContent = "";
             if (stats) stats.textContent = "";
+            if (volumeSummary) volumeSummary.textContent = "";
             if (inspect) inspect.textContent = inspectHint;
         }
 
@@ -236,6 +263,14 @@ export function setupMarketView() {
                 const coverage = available < expected ? ` · ${available}/${expected} candles available. Change uses the available closes.` : "";
                 const move = change === null ? "unavailable" : percent.format(Number(change) / 100);
                 stats.textContent = `High ${format(high)} · Low ${format(low)} · Close change ${move}${coverage}`;
+            }
+            if (volumeSummary && snapshot.stats?.volume != null) {
+                const { volume, volume_available: available, expected } = snapshot.stats;
+                const coverage = available < expected ? ` (${available}/${expected} candles)` : "";
+                volumeSummary.textContent =
+                    `Range volume ${volumeFormatter.format(volume)} ${product.split("-")[0]}${coverage}`;
+            } else if (volumeSummary) {
+                volumeSummary.textContent = "";
             }
             draw();
         } catch {
