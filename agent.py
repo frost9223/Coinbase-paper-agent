@@ -43,10 +43,18 @@ def signal(product):
     if any(start not in closes for start in starts):
         raise ValueError("Coinbase has not published all 21 completed candles yet")
     prices = [closes[start] for start in starts]
+    return end, prices[-1], crossover(prices)
+
+
+def crossover(prices):
+    """Evaluate the 5/20-period crossover from 21 chronological candle closes."""
     previous = sum(prices[-6:-1]) * 4 - sum(prices[:-1])
     current = sum(prices[-5:]) * 4 - sum(prices[-20:])
-    side = "BUY" if previous <= 0 < current else "SELL" if previous >= 0 > current else "HOLD"
-    return end, prices[-1], side
+    if previous <= 0 < current:
+        return "BUY"
+    if previous >= 0 > current:
+        return "SELL"
+    return "HOLD"
 
 
 def round_to(value, increment, rounding):

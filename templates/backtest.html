@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Historical backtest · Coinbase Paper Trading</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 2rem 1rem; background: #0e1523; color: #eff5ff;
+         font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: auto; padding: 1.5rem; border-radius: 1rem; background: #182338; }
+  a { color: #a9d3ff; }
+  form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: 1.25rem; }
+  label { display: block; margin-bottom: .35rem; }
+  select, button { font: inherit; padding: .6rem; border-radius: .5rem; }
+  button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: .45rem .2rem; border-bottom: 1px solid #42536e; text-align: right; }
+  th:first-child { text-align: left; }
+  h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
+</style>
+<main>
+  <a href="/">Paper trading dashboard</a>
+  <h1>Historical backtest</h1>
+  <p>Replay Coinbase one-minute candles and compare the moving-average strategy with buying once and holding.</p>
+  <form method="post">
+    <div>
+      <label for="test-product">Trading pair</label>
+      <select id="test-product" name="product">
+        {% for pair in products %}
+          <option {% if product == pair %}selected{% endif %}>{{ pair }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="test-window">Time window</label>
+      <select id="test-window" name="window">
+        {% for minutes, label in windows.items() %}
+          <option value="{{ minutes }}" {% if window == minutes %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit">Run backtest</button>
+  </form>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if result %}
+    <h2>{{ product }} results</h2>
+    <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available</p>
+    <table>
+      <thead><tr><th scope="col">Metric</th><th scope="col">Strategy</th><th scope="col">Buy and hold</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Ending equity</th><td>${{ "{:,.2f}".format(result.equity) }}</td><td>${{ "{:,.2f}".format(result.hold_equity) }}</td></tr>
+        <tr><th scope="row">Net P/L (USD)</th><td>{{ "{:+,.2f}".format(result.pnl) }}</td><td>{{ "{:+,.2f}".format(result.hold_pnl) }}</td></tr>
+        <tr><th scope="row">Max drawdown</th><td>{{ "{:.2f}%".format(result.drawdown) }}</td><td>{{ "{:.2f}%".format(result.hold_drawdown) }}</td></tr>
+        <tr><th scope="row">Buys</th><td>{{ result.buys }}</td><td>1</td></tr>
+        <tr><th scope="row">Sells</th><td>{{ result.sells }}</td><td>0</td></tr>
+      </tbody>
+    </table>
+    <p>Max drawdown is the biggest percentage drop from a prior equity high, measured at candle closes.</p>
+  {% endif %}
+  <details>
+    <summary>How fills and fees are modeled</summary>
+    <p>Each simulation starts with $1,000. The strategy can spend $10 per buy and holds one position at a time. The benchmark spends $10 at the first available candle’s open and holds through the end.</p>
+    <p>The strategy calculates 5- and 20-period averages from completed closes. A crossover can fill at the next available candle’s open. A new signal requires 21 consecutive closes, so some signals may be skipped when candles are missing. Each simulated fill includes a 0.6% fee. Open positions are valued at the final close without a hypothetical exit fee.</p>
+    <p>Twenty earlier candles initialize the averages. The window ends one minute before the current candle starts to allow time for publication. The replay uses the crossover alone and leaves your paper portfolio and exit rules untouched.</p>
+  </details>
+</main>
+</html>

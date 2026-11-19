@@ -1,4 +1,6 @@
-const FEE = 0.006;
+import { executePaperTrade, openEntry, positionProfitLoss } from "./positions.js";
+import { setupPortfolioView } from "./portfolio-view.js";
+import { setupMarketView } from "./market-view.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
 const AUTO_INTERVAL = 30_000;
@@ -7,22 +9,12 @@ export function newPortfolio() {
     return { cash: STARTING_CASH, units: 0, last: null, trades: [] };
 }
 
-function applyTrade(portfolio, candle, side, source, buySize = BUY_SIZE) {
-    const { price, end } = candle;
-    let { cash, units } = portfolio;
-    let fill;
-    if (side === "BUY" && units === 0 && cash >= buySize) {
-        units = buySize / (price * (1 + FEE));
-        cash -= buySize;
-        fill = units;
-    } else if (side === "SELL" && units > 0) {
-        fill = units;
-        cash += units * price * (1 - FEE);
-        units = 0;
-    }
-    if (!fill) return portfolio;
-    const trade = { side, end, price, units: fill, source };
-    return { ...portfolio, cash, units, trades: [...portfolio.trades, trade] };
+function recordEquity(portfolio) {
+    const { end, price } = portfolio.mark;
+    const point = { end, equity: portfolio.cash + portfolio.units * price };
+    const history = portfolio.equityHistory ?? [];
+    const earlier = history.at(-1)?.end === end ? history.slice(0, -1) : history;
+    return { ...portfolio, equityHistory: [...earlier.slice(-719), point] };
 }
 
 export function applySignal(portfolio, candle) {
@@ -30,22 +22,24 @@ export function applySignal(portfolio, candle) {
         return portfolio;
     }
     const marked = { ...portfolio, last: candle, mark: candle };
-    const entry = portfolio.trades.at(-1);
+    const entry = openEntry(portfolio);
     const rules = portfolio.exitRules;
     if (portfolio.units > 0 && entry?.side === "BUY" && candle.end > entry.end && rules) {
         const change = (candle.price - entry.price) / entry.price * 100;
         const tolerance = 1e-9; // Avoid missing an exact threshold due to floating-point rounding.
         if (rules.stopLoss !== null && change <= -rules.stopLoss + tolerance) {
-            return applyTrade(marked, candle, "SELL", "Stop loss");
+            return recordEquity(executePaperTrade(marked, candle, "SELL", "Stop loss"));
         }
         if (rules.takeProfit !== null && change >= rules.takeProfit - tolerance) {
-            return applyTrade(marked, candle, "SELL", "Take profit");
+            return recordEquity(executePaperTrade(marked, candle, "SELL", "Take profit"));
         }
     }
-    return applyTrade(marked, candle, candle.side, "Strategy");
+    return recordEquity(executePaperTrade(
+        marked, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE
+    ));
 }
 
-export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE) {
+export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE, sellPercent = 100) {
     if (action === "BUY" && (!Number.isFinite(buySize) || buySize < 0.01)) {
         return { portfolio, message: "Enter a buy amount of at least $0.01." };
     }
@@ -53,14 +47,14 @@ export function applyManualTrade(portfolio, candle, action, buySize = BUY_SIZE) 
     if (mark && candle.end < mark.end) {
         return { portfolio, message: "A newer candle is already saved. Try again." };
     }
-    const updated = applyTrade(portfolio, candle, action, "Manual", buySize);
+    const updated = executePaperTrade(portfolio, candle, action, "Manual", buySize, sellPercent);
     if (updated === portfolio) {
         const message = action === "SELL" ? "There are no units to sell for this pair." :
             portfolio.units > 0 ? "This pair already has an open paper position." :
                 "The buy amount exceeds your simulated cash.";
-        return { portfolio: { ...portfolio, mark: candle }, message };
+        return { portfolio: recordEquity({ ...portfolio, mark: candle }), message };
     }
-    return { portfolio: { ...updated, mark: candle },
+    return { portfolio: recordEquity({ ...updated, mark: candle }),
         message: action === "BUY" ? "Paper buy filled." : "Paper sell filled." };
 }
 
@@ -73,7 +67,7 @@ function openLedger() {
     });
 }
 
-function portfolioFor(database, product, candle, action, buySize, exitRules) {
+function portfolioFor(database, product, candle, action, buySize, sellPercent, exitRules) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction("portfolios", candle || exitRules ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
@@ -83,7 +77,7 @@ function portfolioFor(database, product, candle, action, buySize, exitRules) {
             const portfolio = reading.result ?? newPortfolio();
             result = { portfolio };
             if (exitRules) {
-                result = { portfolio: { ...portfolio, exitRules }, message: "Exit rules saved." };
+                result = { portfolio: { ...portfolio, exitRules }, message: "Paper strategy settings saved." };
                 store.put(result.portfolio, product);
             } else if (candle) {
                 if (action === "CHECK") {
@@ -91,9 +85,15 @@ function portfolioFor(database, product, candle, action, buySize, exitRules) {
                     const source = updated.trades.at(-1)?.source;
                     const exited = updated.trades.length > portfolio.trades.length &&
                         (source === "Stop loss" || source === "Take profit");
-                    result = { portfolio: updated, message: exited ? `${source} filled.` : undefined };
+                    let message;
+                    if (exited) message = `${source} filled.`;
+                    else if (updated !== portfolio && candle.side === "BUY" && portfolio.units === 0 &&
+                        portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
+                        message = "Strategy buy skipped because the amount exceeds your simulated cash.";
+                    }
+                    result = { portfolio: updated, message };
                 } else {
-                    result = applyManualTrade(portfolio, candle, action, buySize);
+                    result = applyManualTrade(portfolio, candle, action, buySize, sellPercent);
                 }
                 store.put(result.portfolio, product);
             }
@@ -107,6 +107,7 @@ async function setup() {
     const form = document.querySelector("#paper-check");
     const pair = form.elements.product;
     const amount = form.elements.buyAmount;
+    const sellPortion = form.elements.sellPortion;
     const buttons = form.querySelectorAll("button");
     const rulesForm = document.querySelector("#exit-rules");
     const rulesFields = rulesForm?.querySelector("fieldset");
@@ -114,27 +115,25 @@ async function setup() {
     auto.checked = false;
     const status = document.querySelector("#status");
     const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+    const renderPortfolioView = setupPortfolioView();
+    const refreshMarket = setupMarketView();
     const signedCurrency = new Intl.NumberFormat(undefined, {
         style: "currency", currency: "USD", signDisplay: "exceptZero"
     });
-    const render = ({ cash, units, last, mark = last, trades }) => {
+    const render = (product, portfolio) => {
+        const { cash, units, last, mark = last } = portfolio;
         document.querySelector("#signal").textContent = last?.side ?? "—";
         document.querySelector("#price").textContent = mark ? currency.format(mark.price) : "—";
         document.querySelector("#cash").textContent = currency.format(cash);
         document.querySelector("#units").textContent = units.toFixed(8);
-        const equity = cash + units * (mark?.price ?? 0);
+        const { equity, total, realized, unrealized } = positionProfitLoss(portfolio, mark?.price, STARTING_CASH);
         document.querySelector("#candle-end").textContent = mark ?
             new Date(mark.end * 1000).toLocaleString() : "—";
         document.querySelector("#equity").textContent = currency.format(equity);
-        document.querySelector("#profit-loss").textContent = signedCurrency.format(equity - STARTING_CASH);
-        document.querySelector("#empty-history").hidden = trades.length > 0;
-        const rows = trades.slice(-20).reverse().map((trade) => {
-            const row = document.createElement("li");
-            const time = new Date(trade.end * 1000).toLocaleString();
-            row.textContent = `${trade.source ?? "Strategy"} ${trade.side} ${trade.units.toFixed(8)} at ${currency.format(trade.price)} · ${time}`;
-            return row;
-        });
-        document.querySelector("#history").replaceChildren(...rows);
+        document.querySelector("#profit-loss").textContent = signedCurrency.format(total);
+        document.querySelector("#realized").textContent = signedCurrency.format(realized);
+        document.querySelector("#unrealized").textContent = signedCurrency.format(unrealized);
+        renderPortfolioView(product, portfolio);
     };
 
     try {
@@ -157,7 +156,8 @@ async function setup() {
             const controller = automatic ? new AbortController() : undefined;
             if (automatic) automaticRequest = controller;
             const product = pair.value;
-            pair.disabled = true;
+            const sellPercent = Number(sellPortion.value);
+            pair.disabled = sellPortion.disabled = true;
             if (rulesFields) rulesFields.disabled = true;
             if (amount) amount.disabled = true;
             for (const button of buttons) button.disabled = true;
@@ -173,12 +173,15 @@ async function setup() {
                     candle = { ...data, price: Number(data.price) };
                 }
                 if (controller?.signal.aborted) return;
-                const result = await portfolioFor(database, product, candle, action, buySize, exitRules);
-                render(result.portfolio);
+                const result = await portfolioFor(database, product, candle, action, buySize, sellPercent, exitRules);
+                render(product, result.portfolio);
                 if (rulesForm && !action) {
                     rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
                     rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
+                    rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
+                    sellPortion.value = "100";
                 }
+                if (!exitRules) void refreshMarket(product);
                 status.textContent = result.message ?? (action ? "Paper check complete." : "");
             } catch (error) {
                 if (controller?.signal.aborted) {
@@ -190,7 +193,7 @@ async function setup() {
             } finally {
                 busy = false;
                 if (automatic) automaticRequest = undefined;
-                pair.disabled = false;
+                pair.disabled = sellPortion.disabled = false;
                 if (rulesFields) rulesFields.disabled = false;
                 if (amount) amount.disabled = false;
                 for (const button of buttons) button.disabled = false;
@@ -216,10 +219,11 @@ async function setup() {
         });
         rulesForm?.addEventListener("submit", (event) => {
             event.preventDefault();
-            const { stopLoss, takeProfit } = rulesForm.elements;
+            const { stopLoss, takeProfit, strategyBuySize } = rulesForm.elements;
             run("SAVE", false, {
                 stopLoss: stopLoss.value === "" ? null : stopLoss.valueAsNumber,
-                takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber
+                takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber,
+                strategyBuySize: strategyBuySize.valueAsNumber
             });
         });
         form.addEventListener("submit", (event) => {

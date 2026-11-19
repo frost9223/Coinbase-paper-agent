@@ -2,8 +2,12 @@
 from flask import Flask, jsonify, render_template_string, url_for
 
 from agent import PRODUCTS, signal
+from backtest import backtest
+from market import market
 
 app = Flask(__name__)
+app.register_blueprint(backtest)
+app.register_blueprint(market)
 
 PAGE = """
 <!doctype html>
@@ -13,28 +17,60 @@ PAGE = """
 <title>Coinbase Paper Trading</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 2rem 1rem; background: #0e1523; color: #eff5ff;
+  body { margin: 0; padding: 1.5rem 1rem; background: #0e1523; color: #eff5ff;
          font: 1rem/1.5 system-ui, sans-serif; }
-  main { max-width: 34rem; margin: auto; padding: 1.5rem; border-radius: 1rem;
-         background: #182338; }
-  h1 { font-size: 1.6rem; margin: 0 0 .6rem; }
+  main { max-width: 66rem; margin: auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+  h1 { font-size: clamp(1.55rem, 5vw, 2rem); margin: 0; }
+  h2 { font-size: 1.18rem; margin: 0 0 .7rem; }
+  a { color: #a9d3ff; }
+  p { color: #c5d3e8; }
+  .dashboard { display: grid; gap: 1rem; align-items: start; }
+  @media (min-width: 48rem) { .dashboard { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); } }
+  .panel { padding: 1.1rem; border: 1px solid #30405a; border-radius: 1rem; background: #182338; }
+  .panel + .panel { margin-top: 1rem; }
+  @media (max-width: 47.99rem) {
+    .dashboard > div { display: contents; }
+    .dashboard > div > .panel { margin: 0; }
+    .portfolio-panel { order: 1; }
+    .market-panel { order: 2; }
+    .settings-panel { order: 3; }
+    .history-panel { order: 4; }
+  }
   label { display: block; margin-bottom: .35rem; }
-  select, button, #buy-amount { font: inherit; padding: .6rem; border-radius: .5rem; }
+  select, button, input:not([type=checkbox]) { font: inherit; min-height: 2.75rem; padding: .55rem; border-radius: .5rem; }
+  select, input:not([type=checkbox]) { background: #101a2a; color: #eff5ff; border: 1px solid #536787; }
+  input[type=checkbox] { accent-color: #a9d3ff; }
   button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
-  dl { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }
+  .secondary { background: #263953; color: #eff5ff; border: 1px solid #536787; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: .45rem 1rem; }
   dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
-  #buy-amount { width: 8rem; }
-  .manual { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+  #buy-amount, .exit-rules input { width: 8rem; max-width: 100%; }
+  .manual { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin-top: .75rem; }
+  .manual p { margin: 0; }
   .auto { margin-top: 1rem; }
   .auto label { display: inline; }
-  .exit-rules { margin-top: 1rem; }
-  .exit-rules input { width: 8rem; padding: .5rem; font: inherit; }
+  fieldset { border: 1px solid #536787; border-radius: .7rem; margin: 0; padding: .7rem; min-width: 0; }
+  canvas:not([hidden]) { width: 100%; display: block; }
+  #price-chart { height: clamp(12rem, 42vw, 18rem); }
+  .chart-key { display: flex; flex-wrap: wrap; gap: .4rem 1rem; font-size: .875rem; }
+  .chart-key span::before {
+    content: ""; display: inline-block; width: .85em; height: .2em; margin-right: .35em;
+    vertical-align: middle; background: var(--series);
+  }
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
 </style>
 <main>
-  <h1>Coinbase Paper Trading</h1>
+  <header>
+    <h1>Coinbase Paper Trading</h1>
+    <a href="{{ backtest_url }}">Historical backtest</a>
+  </header>
   <p>Each pair starts with $1,000 in simulated cash. This browser saves your balances and trades.</p>
+  <div class="dashboard">
+  <div>
+  <section class="panel" aria-labelledby="trade-controls">
+  <h2 id="trade-controls">Paper trading</h2>
   <form id="paper-check">
     <label for="product">Trading pair</label>
     <select id="product" name="product">
@@ -42,28 +78,45 @@ PAGE = """
       <option>{{ pair }}</option>
       {% endfor %}
     </select>
-    <button type="submit" value="CHECK" disabled>Run paper check</button>
+    <button type="submit" value="CHECK" class="secondary" disabled>Run paper check</button>
     <div class="manual">
       <div>
         <label for="buy-amount">Paper buy amount (USD)</label>
         <input id="buy-amount" name="buyAmount" type="text" inputmode="decimal" value="10.00" disabled>
       </div>
+      <button type="submit" value="BUY" disabled>Paper Buy</button>
     </div>
     <div class="manual">
-      <button type="submit" value="BUY" disabled>Paper Buy</button>
-      <button type="submit" value="SELL" disabled>Paper Sell</button>
+      <div>
+        <label for="sell-portion">Position to sell</label>
+        <select id="sell-portion" name="sellPortion" disabled>
+          <option value="25">25%</option>
+          <option value="50">50%</option>
+          <option value="75">75%</option>
+          <option value="100" selected>100%</option>
+        </select>
+      </div>
+      <button type="submit" value="SELL" class="secondary" disabled>Paper Sell</button>
     </div>
-    <p>Paper Sell closes the selected pair’s simulated position. Trades use the latest completed candle and a simulated fee.</p>
+    <p>Trades use the latest completed candle and include a simulated 0.6% fee.</p>
   </form>
   <div class="auto">
     <input type="checkbox" id="auto-check" aria-describedby="auto-help" disabled>
     <label for="auto-check">Auto paper checks</label>
     <p id="auto-help">Checks the selected pair every 30 seconds while this page is visible. Reloading turns it off.</p>
   </div>
+  <noscript>Enable JavaScript to use the paper portfolio.</noscript>
+  <p id="status" role="status" aria-live="polite"></p>
+  </section>
+  <section class="panel settings-panel">
   <form id="exit-rules" class="exit-rules">
     <fieldset disabled>
-      <legend>Paper exit rules</legend>
+      <legend>Paper strategy settings</legend>
       <div class="manual">
+        <div>
+          <label for="strategy-buy-size">Strategy buy amount (USD)</label>
+          <input id="strategy-buy-size" name="strategyBuySize" type="number" min="0.01" step="0.01" value="10.00" inputmode="decimal" required>
+        </div>
         <div>
           <label for="stop-loss">Stop loss (%)</label>
           <input id="stop-loss" name="stopLoss" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal">
@@ -73,12 +126,26 @@ PAGE = """
           <input id="take-profit" name="takeProfit" type="number" min="0.01" step="0.01" inputmode="decimal">
         </div>
       </div>
-      <p>Leave either field blank to turn it off. Rules use the entry price and the close of each candle you check.</p>
-      <button type="submit">Save exit rules</button>
+      <p>Leave either exit field blank to turn it off. Rules use the entry price and the close of each candle you check.</p>
+      <button type="submit">Save strategy settings</button>
     </fieldset>
   </form>
-  <noscript>Enable JavaScript to use the paper portfolio.</noscript>
-  <p id="status" role="status" aria-live="polite"></p>
+  </section>
+  </div>
+  <div>
+  <section class="panel market-panel" aria-labelledby="market-heading">
+    <h2 id="market-heading">Coinbase price and moving averages</h2>
+    <p id="market-summary"></p>
+    <canvas id="price-chart" aria-hidden="true"></canvas>
+    <p id="market-details"></p>
+    <p class="chart-key">
+      <span style="--series:#eff5ff">Close</span>
+      <span style="--series:#78e5bd">5-minute SMA</span>
+      <span style="--series:#ffc385">20-minute SMA</span>
+    </p>
+  </section>
+  <section class="panel portfolio-panel" aria-labelledby="portfolio-heading">
+  <h2 id="portfolio-heading">Paper portfolio</h2>
   <dl>
     <dt>Signal</dt><dd id="signal">—</dd>
     <dt>Candle closed</dt><dd id="candle-end">—</dd>
@@ -87,10 +154,31 @@ PAGE = """
     <dt>Simulated units</dt><dd id="units">—</dd>
     <dt>Simulated equity</dt><dd id="equity">—</dd>
     <dt>Total P/L</dt><dd id="profit-loss">—</dd>
+    <dt>Realized P/L</dt><dd id="realized">—</dd>
+    <dt>Unrealized P/L</dt><dd id="unrealized">—</dd>
   </dl>
-  <h2>Paper trades</h2>
+  <h2>Equity over time</h2>
+  <canvas id="equity-chart" role="img" aria-label="Equity over time" aria-describedby="equity-chart-summary"></canvas>
+  <p id="equity-chart-summary"></p>
+  </section>
+  <section class="panel history-panel" aria-labelledby="history-heading">
+  <h2 id="history-heading">Paper trades</h2>
+  <div class="manual">
+    <div>
+      <label for="trade-filter">Filter trade side</label>
+      <select id="trade-filter">
+        <option value="ALL">All trades</option>
+        <option value="BUY">Buys</option>
+        <option value="SELL">Sells</option>
+      </select>
+    </div>
+    <button id="export-trades" type="button" class="secondary" disabled>Download trades CSV</button>
+  </div>
   <p id="empty-history">No trades for this pair yet.</p>
   <ol id="history" aria-label="Most recent paper trades"></ol>
+  </section>
+  </div>
+  </div>
 </main>
 <script type="module" src="{{ script }}"></script>
 """
@@ -104,7 +192,8 @@ def health():
 @app.get("/")
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
-                                  script=url_for("static", filename="paper.js"))
+                                  backtest_url=url_for("backtest.index"),
+                                  script=url_for("static", filename="paper.js", v="2"))
 
 
 @app.get("/signal/<product>")
