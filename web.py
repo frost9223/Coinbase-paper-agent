@@ -24,6 +24,8 @@ PAGE = """
   dl { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }
   dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
   .manual { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+  .auto { margin-top: 1rem; }
+  .auto label { display: inline; }
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
 </style>
@@ -44,14 +46,21 @@ PAGE = """
     </div>
     <p>Paper Sell closes the selected pair’s simulated position. Trades use the latest completed candle and a simulated fee.</p>
   </form>
+  <div class="auto">
+    <input type="checkbox" id="auto-check" aria-describedby="auto-help" disabled>
+    <label for="auto-check">Auto paper checks</label>
+    <p id="auto-help">Checks the selected pair every 30 seconds while this page is visible. Reloading turns it off.</p>
+  </div>
   <noscript>Enable JavaScript to use the paper portfolio.</noscript>
   <p id="status" role="status" aria-live="polite"></p>
   <dl>
     <dt>Signal</dt><dd id="signal">—</dd>
+    <dt>Candle closed</dt><dd id="candle-end">—</dd>
     <dt>Last close</dt><dd id="price">—</dd>
     <dt>Simulated cash</dt><dd id="cash">—</dd>
     <dt>Simulated units</dt><dd id="units">—</dd>
     <dt>Simulated equity</dt><dd id="equity">—</dd>
+    <dt>Total P/L</dt><dd id="profit-loss">—</dd>
   </dl>
   <h2>Paper trades</h2>
   <p id="empty-history">No trades for this pair yet.</p>
