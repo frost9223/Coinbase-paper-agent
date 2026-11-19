@@ -95,3 +95,7 @@ Historical backtests support optional slippage in basis points and show each str
 Queued limit orders can be edited or given a 15-minute, 1-hour, or 4-hour expiration. Saving an edit starts a new order window. If a checked candle closes at or after expiration, the simulator removes the order before it can fill.
 
 The dashboard remembers the selected pair, chart range, and line or candlestick setting in this browser. Auto checks still start off after reload. Expand a trade to see its gross value, fee, and net cash change. These values are also included in the trade CSV. The historical backtest supports custom fast and slow moving-average periods and one-hour candles. Those settings apply only to the backtest.
+
+Use **Check both pairs** to evaluate BTC-USD and ETH-USD once. **Refresh chart** fetches a market snapshot without processing a paper trade. The market panel reports candle coverage and the time of the latest available close.
+
+An optional strategy entry cooldown blocks new crossover buys for the configured number of minutes after a sell. An optional maximum strategy loss blocks crossover buys when a pair is flat and its cash has reached the allowed loss from the initial $1,000. These limits leave simulated manual orders, queued limit orders, and exits available.

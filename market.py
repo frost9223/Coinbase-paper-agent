@@ -101,7 +101,14 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
         "low": str(min(lows)) if has_range else None,
         "change": str((close_end - close_start) / close_start * 100) if len(available) > 1 else None,
     }
-    return {"end": end, "side": side, "relationship": relationship, "series": series, "stats": stats}
+    return {
+        "end": end,
+        "latest_close_end": int(available[-1]["start"]) + MINUTE,
+        "side": side,
+        "relationship": relationship,
+        "series": series,
+        "stats": stats,
+    }
 
 
 @market.get("/market/<product>")

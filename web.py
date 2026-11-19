@@ -103,7 +103,10 @@ PAGE = """
       <option>{{ pair }}</option>
       {% endfor %}
     </select>
-    <button type="submit" value="CHECK" class="secondary" disabled>Run paper check</button>
+    <div class="manual">
+      <button type="submit" value="CHECK" class="secondary" disabled>Run paper check</button>
+      <button type="submit" value="CHECK_ALL" class="secondary" disabled>Check both pairs</button>
+    </div>
     <div class="manual">
       <div>
         <label for="buy-amount">Paper buy amount (USD)</label>
@@ -227,6 +230,17 @@ PAGE = """
         Allow strategy buys and sells
       </label>
       <p>Turn this off to observe signals while keeping saved exit rules active.</p>
+      <div class="manual">
+        <div>
+          <label for="strategy-cooldown">Entry cooldown (minutes)</label>
+          <input id="strategy-cooldown" name="cooldownMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric">
+        </div>
+        <div>
+          <label for="strategy-loss-cap">Maximum strategy loss (%)</label>
+          <input id="strategy-loss-cap" name="maxLossPercent" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal">
+        </div>
+      </div>
+      <p>These optional limits block new crossover buys after a sale or when flat cash reaches your loss limit from the starting $1,000.</p>
       <button type="submit">Save strategy settings</button>
     </fieldset>
   </form>
@@ -263,6 +277,8 @@ PAGE = """
       <input type="checkbox" id="market-show-averages" checked>
       Show moving averages
     </label>
+    <button id="refresh-market" type="button" class="secondary" disabled>Refresh chart</button>
+    <p id="market-health" role="status" aria-live="polite"></p>
     <p id="market-summary"></p>
     <canvas id="price-chart" aria-label="Coinbase close and moving averages" aria-describedby="market-inspect"></canvas>
     <p id="market-details"></p>
@@ -359,7 +375,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="6"))
+                                  script=url_for("static", filename="paper.js", v="7"))
 
 
 @app.get("/signal/<product>")

@@ -33,11 +33,15 @@ function ruleAmount(value, max = Infinity) {
 }
 
 function validExitRules(value) {
-    return record(value, ["stopLoss", "takeProfit", "strategyBuySize", "trailingStop", "strategyEnabled"]) &&
+    return record(value, ["stopLoss", "takeProfit", "strategyBuySize", "trailingStop", "strategyEnabled",
+        "cooldownMinutes", "maxLossPercent"]) &&
         ruleAmount(value.stopLoss, 99.99) && ruleAmount(value.takeProfit) &&
         (!Object.hasOwn(value, "strategyBuySize") || finite(value.strategyBuySize, 0.01)) &&
         (!Object.hasOwn(value, "trailingStop") || ruleAmount(value.trailingStop, 99.99)) &&
-        (!Object.hasOwn(value, "strategyEnabled") || typeof value.strategyEnabled === "boolean");
+        (!Object.hasOwn(value, "strategyEnabled") || typeof value.strategyEnabled === "boolean") &&
+        (!Object.hasOwn(value, "cooldownMinutes") || value.cooldownMinutes === null ||
+            (Number.isInteger(value.cooldownMinutes) && value.cooldownMinutes >= 1 && value.cooldownMinutes <= 1440)) &&
+        (!Object.hasOwn(value, "maxLossPercent") || ruleAmount(value.maxLossPercent, 99.99));
 }
 
 function closeEnough(a, b) {

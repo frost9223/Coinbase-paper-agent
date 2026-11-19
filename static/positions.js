@@ -21,6 +21,28 @@ export function trackTrailingStop(portfolio, candle) {
     };
 }
 
+export function strategyEntryBlock(portfolio, candle, startingCash) {
+    if (candle.side !== "BUY" || portfolio.units !== 0) return undefined;
+
+    const { maxLossPercent, cooldownMinutes } = portfolio.exitRules ?? {};
+    if (Number.isFinite(maxLossPercent) && maxLossPercent >= 0.01 && maxLossPercent <= 99.99) {
+        const lossPercent = (startingCash - portfolio.cash) / startingCash * 100;
+        if (lossPercent >= maxLossPercent - 1e-9) {
+            return `Strategy buy skipped because the ${maxLossPercent}% portfolio loss limit was reached.`;
+        }
+    }
+    if (Number.isInteger(cooldownMinutes) && cooldownMinutes >= 1 && cooldownMinutes <= 1440) {
+        const sale = portfolio.trades.findLast((trade) => trade.side === "SELL");
+        if (sale) {
+            const remaining = Math.ceil((sale.end + cooldownMinutes * 60 - candle.end) / 60);
+            if (remaining > 0) {
+                return `Strategy buy skipped during the cooldown. ${remaining} ${remaining === 1 ? "minute" : "minutes"} remaining.`;
+            }
+        }
+    }
+    return undefined;
+}
+
 export function estimateManualTrade(portfolio, price, side, buySize, sellPercent = 100) {
     if (!Number.isFinite(price) || price <= 0) return null;
     if (side === "BUY" && portfolio.units === 0 && Number.isFinite(buySize) &&

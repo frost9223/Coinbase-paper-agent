@@ -4,6 +4,7 @@ const SERIES = [
     { key: "slow", color: "#ffc385" },
 ];
 const MINUTE_MS = 60_000;
+const MINUTE_SECONDS = MINUTE_MS / 1000;
 const priceFormatter = new Intl.NumberFormat(undefined, {
     style: "currency", currency: "USD", maximumFractionDigits: 2,
 });
@@ -160,6 +161,7 @@ export function setupMarketView() {
     const inspect = document.querySelector("#market-inspect");
     const averages = document.querySelector("#market-show-averages");
     const volumeSummary = document.querySelector("#market-volume");
+    const health = document.querySelector("#market-health");
     const style = document.querySelector("#market-style");
     if (!canvas || !summary || !details) return async () => {};
 
@@ -169,6 +171,22 @@ export function setupMarketView() {
     });
     const format = (value) => value === null ? "unavailable" : priceFormatter.format(value);
     const volumeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
+    const closeTime = new Intl.DateTimeFormat(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    });
+    const describeHealth = (snapshot, requestedEnd = snapshot.end) => {
+        const latest = snapshot.latest_close_end ??
+            snapshot.series.findLast((row) => row.close !== null)?.end;
+        if (!latest) return "No completed Coinbase candles are available.";
+        const coverage = snapshot.stats;
+        const lag = Math.max(0, Math.floor((requestedEnd - latest) / MINUTE_SECONDS));
+        const parts = [`Latest completed candle ${closeTime.format(latest * 1000)}`];
+        if (coverage) parts.push(`${coverage.available}/${coverage.expected} candles`);
+        parts.push(lag ? `Stale by ${lag} ${lag === 1 ? "minute" : "minutes"}` : "Up to date");
+        const gaps = coverage && coverage.available < coverage.expected ?
+            " Missing candles leave gaps in the chart." : "";
+        return `${parts.join(" · ")}.${gaps}`;
+    };
     const describe = ({ close, fast, slow, end, volume, open, high, low }) => {
         const prices = style?.value === "candles" && open != null ?
             ` · Open ${format(open)} · High ${format(high)} · Low ${format(low)}` : "";
@@ -251,7 +269,7 @@ export function setupMarketView() {
         });
     }
 
-    const refresh = async (product) => {
+    const refresh = async (product, { force = false } = {}) => {
         const requestRevision = ++revision;
         const minutes = range?.value || "60";
         const key = `${product}:${minutes}`;
@@ -264,14 +282,16 @@ export function setupMarketView() {
             details.textContent = "";
             if (stats) stats.textContent = "";
             if (volumeSummary) volumeSummary.textContent = "";
+            if (health) health.textContent = "Waiting for Coinbase candle data.";
             if (inspect) inspect.textContent = inspectHint;
         }
 
         try {
             const minute = Math.floor(Date.now() / MINUTE_MS);
             let entry = cache.get(key);
-            if (entry?.minute !== minute) {
-                const promise = fetch(`/market/${encodeURIComponent(product)}?minutes=${encodeURIComponent(minutes)}`).then((response) => {
+            if (force || entry?.minute !== minute) {
+                const url = `/market/${encodeURIComponent(product)}?minutes=${encodeURIComponent(minutes)}`;
+                const promise = fetch(url, { cache: "no-store" }).then((response) => {
                     if (!response.ok) throw new Error("Market data unavailable");
                     return response.json();
                 });
@@ -298,7 +318,11 @@ export function setupMarketView() {
                 "Signal unavailable. A crossover requires 21 consecutive completed candles.";
             if (stats && snapshot.stats) {
                 const { high, low, change, available, expected } = snapshot.stats;
-                const coverage = available < expected ? ` · ${available}/${expected} candles available. Change uses the available closes.` : "";
+                let coverage = "";
+                if (available < expected) {
+                    const count = health ? "." : ` · ${available}/${expected} candles available.`;
+                    coverage = `${count} Change uses the first and last available closes.`;
+                }
                 const move = change === null ? "unavailable" : percent.format(Number(change) / 100);
                 stats.textContent = `High ${format(high)} · Low ${format(low)} · Close change ${move}${coverage}`;
             }
@@ -310,12 +334,19 @@ export function setupMarketView() {
             } else if (volumeSummary) {
                 volumeSummary.textContent = "";
             }
+            if (health) health.textContent = describeHealth(snapshot);
             draw();
         } catch {
             if (requestRevision !== revision) return;
             summary.textContent = shown ?
                 "New chart data is unavailable. Showing the previous snapshot." :
                 "Coinbase chart data is temporarily unavailable.";
+            if (health) {
+                const requestedEnd = Math.floor(Date.now() / MINUTE_MS) * MINUTE_SECONDS;
+                health.textContent = shown ?
+                    describeHealth(shown, Math.max(shown.end, requestedEnd)) :
+                    "Coinbase did not return completed candles for this range.";
+            }
         }
     };
     range?.addEventListener("change", () => {
