@@ -19,10 +19,11 @@ PAGE = """
          background: #182338; }
   h1 { font-size: 1.6rem; margin: 0 0 .6rem; }
   label { display: block; margin-bottom: .35rem; }
-  select, button { font: inherit; padding: .6rem; border-radius: .5rem; }
+  select, button, #buy-amount { font: inherit; padding: .6rem; border-radius: .5rem; }
   button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }
   dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  #buy-amount { width: 8rem; }
   .manual { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
   .auto { margin-top: 1rem; }
   .auto label { display: inline; }
@@ -41,7 +42,13 @@ PAGE = """
     </select>
     <button type="submit" value="CHECK" disabled>Run paper check</button>
     <div class="manual">
-      <button type="submit" value="BUY" disabled>Paper Buy $10</button>
+      <div>
+        <label for="buy-amount">Paper buy amount (USD)</label>
+        <input id="buy-amount" name="buyAmount" type="text" inputmode="decimal" value="10.00" disabled>
+      </div>
+    </div>
+    <div class="manual">
+      <button type="submit" value="BUY" disabled>Paper Buy</button>
       <button type="submit" value="SELL" disabled>Paper Sell</button>
     </div>
     <p>Paper Sell closes the selected pair’s simulated position. Trades use the latest completed candle and a simulated fee.</p>
