@@ -60,4 +60,4 @@ Connect a repository containing these files to a Render **Web Service**, with Py
 - Start command `gunicorn --bind 0.0.0.0:$PORT web:app`
 - Health check path `/health`
 
-The browser demo runs one paper check per click with a fresh $1,000 simulated balance. It uses public Coinbase prices and a $10 paper buy size. A sell signal starts with zero inventory, so the sample balance stays unchanged. No Coinbase API key is required for this demo. The existing terminal program provides continuous paper trading and the separately approved live flow.
+The browser demo starts with $1,000 in simulated cash per pair. Each click evaluates the latest completed candle using public Coinbase data, a $10 paper buy size, and an assumed 0.6% fee. Repeating a candle leaves the ledger unchanged. Balances and trades stay in this browser across reloads. The page shows the latest 20 simulated trades for the chosen pair. Clearing site data resets the portfolio. No Coinbase API key is required. The existing terminal program provides continuous paper trading and the separately approved live flow.
