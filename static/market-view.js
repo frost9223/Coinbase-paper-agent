@@ -11,7 +11,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
     hour: "numeric", minute: "2-digit",
 });
 
-function drawMarket(canvas, snapshot, selected, showAverages) {
+function drawMarket(canvas, snapshot, selected, showAverages, candleMode) {
     const bounds = canvas.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -22,9 +22,15 @@ function drawMarket(canvas, snapshot, selected, showAverages) {
     ctx.scale(ratio, ratio);
 
     const rows = snapshot.series;
+    const hasCandle = (row) => row.open != null && row.high != null && row.low != null;
+    const showCandles = candleMode && rows.some(hasCandle);
     const visibleSeries = showAverages ? SERIES : SERIES.slice(0, 1);
-    const values = rows.flatMap((row) => visibleSeries.flatMap(({ key }) =>
-        row[key] === null ? [] : [Number(row[key])]));
+    const lineSeries = showCandles ? visibleSeries.slice(1) : visibleSeries;
+    const values = rows.flatMap((row) => {
+        const points = visibleSeries.flatMap(({ key }) => row[key] == null ? [] : [Number(row[key])]);
+        if (showCandles && hasCandle(row)) points.push(Number(row.high), Number(row.low));
+        return points;
+    });
     const rawLow = Math.min(...values);
     const rawHigh = Math.max(...values);
     const padding = (rawHigh - rawLow) * 0.08 || rawHigh * 0.001;
@@ -66,13 +72,39 @@ function drawMarket(canvas, snapshot, selected, showAverages) {
     ctx.textAlign = "right";
     ctx.fillText(timeFormatter.format(rows[last].end * 1000), right, bounds.height);
 
-    for (const { key, color } of visibleSeries) {
+    if (showCandles) {
+        const width = Math.max(1, Math.min(8, (right - left) / rows.length * 0.75));
+        rows.forEach((row, i) => {
+            if (row.close == null) return;
+            const close = Number(row.close);
+            const center = x(i);
+            if (!hasCandle(row)) {
+                ctx.fillStyle = "#eff5ff";
+                ctx.beginPath();
+                ctx.arc(center, y(close), 1.5, 0, Math.PI * 2);
+                ctx.fill();
+                return;
+            }
+            const open = Number(row.open);
+            const color = close >= open ? "#78e5bd" : "#ff9a9a";
+            ctx.strokeStyle = ctx.fillStyle = color;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(center, y(Number(row.high)));
+            ctx.lineTo(center, y(Number(row.low)));
+            ctx.stroke();
+            ctx.fillRect(center - width / 2, y(Math.max(open, close)), width,
+                Math.max(1, Math.abs(y(close) - y(open))));
+        });
+    }
+
+    for (const { key, color } of lineSeries) {
         let drawing = false;
         ctx.strokeStyle = color;
         ctx.lineWidth = key === "close" ? 1.8 : 1.4;
         ctx.beginPath();
         rows.forEach((row, i) => {
-            if (row[key] === null) {
+            if (row[key] == null) {
                 drawing = false;
                 return;
             }
@@ -109,7 +141,7 @@ function drawMarket(canvas, snapshot, selected, showAverages) {
         ctx.setLineDash([]);
         for (const { key, color } of visibleSeries) {
             const value = rows[selected][key];
-            if (value === null) continue;
+            if (value == null) continue;
             ctx.fillStyle = color;
             ctx.beginPath();
             ctx.arc(needle, y(Number(value)), 3, 0, Math.PI * 2);
@@ -128,6 +160,7 @@ export function setupMarketView() {
     const inspect = document.querySelector("#market-inspect");
     const averages = document.querySelector("#market-show-averages");
     const volumeSummary = document.querySelector("#market-volume");
+    const style = document.querySelector("#market-style");
     if (!canvas || !summary || !details) return async () => {};
 
     const inspectHint = "Tap a candle or focus the chart and use the arrow keys.";
@@ -136,10 +169,12 @@ export function setupMarketView() {
     });
     const format = (value) => value === null ? "unavailable" : priceFormatter.format(value);
     const volumeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
-    const describe = ({ close, fast, slow, end, volume }) => {
+    const describe = ({ close, fast, slow, end, volume, open, high, low }) => {
+        const prices = style?.value === "candles" && open != null ?
+            ` · Open ${format(open)} · High ${format(high)} · Low ${format(low)}` : "";
         const volumeText = volume == null ? "" :
             ` · Volume ${volumeFormatter.format(volume)} ${productInView.split("-")[0]}`;
-        return `Close at ${timeFormatter.format(end * 1000)}: ${format(close)} · ` +
+        return `Close at ${timeFormatter.format(end * 1000)}: ${format(close)}${prices} · ` +
             `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}${volumeText}`;
     };
     let productInView;
@@ -150,7 +185,12 @@ export function setupMarketView() {
     let revision = 0;
     const cache = new Map();
     const draw = () => {
-        if (shown) plot = drawMarket(canvas, shown, selected, averages?.checked ?? true);
+        if (shown) {
+            plot = drawMarket(canvas, shown, selected, averages?.checked ?? true, style?.value === "candles");
+            const latest = shown.series.findLast((row) => row.close !== null);
+            const description = describe(latest);
+            if (details.textContent !== description) details.textContent = description;
+        }
         if (inspect) {
             const message = shown && selected !== undefined ?
                 describe(shown.series[selected]) : inspectHint;
@@ -161,6 +201,7 @@ export function setupMarketView() {
     else window.addEventListener("resize", draw);
 
     averages?.addEventListener("change", draw);
+    style?.addEventListener("change", draw);
 
     if (inspect) {
         canvas.tabIndex = 0;
@@ -250,14 +291,11 @@ export function setupMarketView() {
             }
             shown = snapshot;
             canvas.hidden = false;
-            const latest = snapshot.series.findLast((row) => row.close !== null);
-
             const reason = snapshot.side === "BUY" ? "5-minute SMA crossed above the 20-minute SMA." :
                 snapshot.side === "SELL" ? "5-minute SMA crossed below the 20-minute SMA." :
                     `No crossover. The 5-minute SMA is ${snapshot.relationship} the 20-minute SMA.`;
             summary.textContent = snapshot.side ? `${snapshot.side} · ${reason}` :
                 "Signal unavailable. A crossover requires 21 consecutive completed candles.";
-            details.textContent = describe(latest);
             if (stats && snapshot.stats) {
                 const { high, low, change, available, expected } = snapshot.stats;
                 const coverage = available < expected ? ` · ${available}/${expected} candles available. Change uses the available closes.` : "";

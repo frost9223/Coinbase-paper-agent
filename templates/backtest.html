@@ -73,6 +73,14 @@
       <label for="test-slippage">Slippage (bps)</label>
       <input id="test-slippage" name="slippage_bps" type="number" min="0" max="{{ max_slippage }}" step="0.01" inputmode="decimal" aria-describedby="slippage-note" value="{{ slippage }}">
     </div>
+    <div>
+      <label for="test-fast">Fast SMA (candles)</label>
+      <input id="test-fast" name="fast_period" type="number" min="2" max="{{ max_fast }}" step="1" inputmode="numeric" value="{{ fast }}" required>
+    </div>
+    <div>
+      <label for="test-slow">Slow SMA (candles)</label>
+      <input id="test-slow" name="slow_period" type="number" min="3" max="{{ max_slow }}" step="1" inputmode="numeric" value="{{ slow }}" required>
+    </div>
     <button type="submit">Run backtest</button>
   </form>
   <p id="slippage-note">10 basis points equals 0.10%. Slippage raises simulated buy prices and lowers simulated sell prices.</p>
@@ -80,6 +88,7 @@
   {% if result %}
     <h2>{{ product }} results</h2>
     <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available · {{ intervals[interval][0] }} per candle</p>
+    <p>{{ strategy[0] }}/{{ strategy[1] }}-candle SMA · {{ "{:f}".format(strategy[2]) }} bps slippage</p>
     <figure aria-labelledby="equity-heading">
       <h3 id="equity-heading">Equity over time (USD)</h3>
       <ul class="chart-legend" aria-label="Chart series"><li>Strategy</li><li>Buy and hold</li></ul>
@@ -156,7 +165,8 @@
         }
       }
 
-      new ResizeObserver(drawEquity).observe(canvas);
+      drawEquity();
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(drawEquity).observe(canvas);
     </script>
     <table>
       <thead><tr><th scope="col">Metric</th><th scope="col">Strategy</th><th scope="col">Buy and hold</th></tr></thead>
@@ -200,8 +210,8 @@
   <details>
     <summary>How fills and fees are modeled</summary>
     <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
-    <p>The strategy calculates 5- and 20-period averages from completed closes. A new crossover signal requires 21 consecutive closes. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The benchmark buy uses the same slippage setting. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
-    <p>Twenty earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. The replay leaves your saved paper portfolio and exit rules untouched.</p>
+    <p>The strategy compares a fast and a slow simple moving average (SMA) of completed closes. A crossover requires one more consecutive close than the slow period. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The benchmark buy uses the same slippage setting. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
+    <p>Earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. These settings apply only to this replay.</p>
   </details>
 </main>
 </html>

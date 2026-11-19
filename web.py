@@ -146,6 +146,7 @@ PAGE = """
   <section class="panel limit-panel" aria-labelledby="limit-heading">
     <h2 id="limit-heading">Paper limit order</h2>
     <p id="pending-limit">No limit order queued for this pair.</p>
+    <button id="edit-limit" type="button" class="secondary" disabled hidden>Edit limit order</button>
     <button id="cancel-limit" type="button" class="secondary" disabled hidden>Cancel limit order</button>
     <details>
       <summary>Queue a limit order</summary>
@@ -178,9 +179,19 @@ PAGE = """
                 <option value="100" selected>100%</option>
               </select>
             </div>
+            <div>
+              <label for="limit-duration">Limit order expiration</label>
+              <select id="limit-duration" name="duration">
+                <option value="0">No expiration</option>
+                <option value="900">15 minutes</option>
+                <option value="3600">1 hour</option>
+                <option value="14400">4 hours</option>
+              </select>
+            </div>
           </div>
-          <p>One order per pair. Any other fill cancels it.</p>
+          <p>One order per pair. Another fill cancels it. Expiration is evaluated at a checked candle close.</p>
           <button id="queue-limit" type="submit">Queue paper limit</button>
+          <button id="discard-limit-edit" type="button" class="secondary" hidden>Discard edit</button>
         </fieldset>
       </form>
     </details>
@@ -242,6 +253,11 @@ PAGE = """
       <option value="30">30 minutes</option>
       <option value="60" selected>1 hour</option>
       <option value="180">3 hours</option>
+    </select>
+    <label for="market-style">Chart style</label>
+    <select id="market-style">
+      <option value="close">Close line</option>
+      <option value="candles">Candlesticks</option>
     </select>
     <label for="market-show-averages">
       <input type="checkbox" id="market-show-averages" checked>
@@ -343,7 +359,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="5"))
+                                  script=url_for("static", filename="paper.js", v="6"))
 
 
 @app.get("/signal/<product>")

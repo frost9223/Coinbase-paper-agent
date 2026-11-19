@@ -5,6 +5,10 @@ export function isPendingLimitOrder(order) {
         !Number.isSafeInteger(order.placedAt) || order.placedAt <= 0) return false;
 
     const required = ["side", "limitPrice", "placedAt", order.side === "BUY" ? "buySize" : "sellPercent"];
+    if (Object.hasOwn(order, "expiresAt")) {
+        if (!Number.isSafeInteger(order.expiresAt) || order.expiresAt <= order.placedAt) return false;
+        required.push("expiresAt");
+    }
     const keys = Object.keys(order);
     if (keys.length !== required.length || !required.every((key) => Object.hasOwn(order, key))) return false;
 
@@ -12,18 +16,22 @@ export function isPendingLimitOrder(order) {
         order.side === "SELL" && SELL_PORTIONS.includes(order.sellPercent);
 }
 
-export function placeLimitOrder(portfolio, { side, limitPrice, buySize, sellPercent, placedAt }) {
-    if (portfolio.pendingLimitOrder) {
-        return { portfolio, message: "Cancel the pending limit order before placing another." };
-    }
+function saveLimitOrder(portfolio, { side, limitPrice, buySize, sellPercent, placedAt, expiresAt }, message) {
     if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
         return { portfolio, message: "Enter a limit price greater than zero." };
     }
-    // Use the latest observed close if the browser clock is behind market data.
+    // Keep the placement after any observed close and after the previous placement when editing.
+    const effectivePlacement = Math.max(
+        placedAt, portfolio.last?.end ?? 0, portfolio.mark?.end ?? 0, portfolio.pendingLimitOrder?.placedAt ?? 0
+    );
+    if (!Number.isSafeInteger(placedAt) || placedAt <= 0 ||
+        (expiresAt != null && (!Number.isSafeInteger(expiresAt) || expiresAt <= effectivePlacement))) {
+        return { portfolio, message: "Choose an expiration time after placement." };
+    }
     const order = {
-        side, limitPrice,
-        placedAt: Math.max(placedAt, portfolio.last?.end ?? 0, portfolio.mark?.end ?? 0),
-        ...(side === "BUY" ? { buySize } : { sellPercent })
+        side, limitPrice, placedAt: effectivePlacement,
+        ...(side === "BUY" ? { buySize } : { sellPercent }),
+        ...(expiresAt == null ? {} : { expiresAt })
     };
     if (!isPendingLimitOrder(order)) {
         return { portfolio, message: side === "BUY" ? "Enter a buy amount of at least $0.01." :
@@ -36,7 +44,21 @@ export function placeLimitOrder(portfolio, { side, limitPrice, buySize, sellPerc
     if (side === "SELL" && portfolio.units <= 0) {
         return { portfolio, message: "There are no units to sell for this pair." };
     }
-    return { portfolio: { ...portfolio, pendingLimitOrder: order }, message: "Paper limit order placed." };
+    return { portfolio: { ...portfolio, pendingLimitOrder: order }, message };
+}
+
+export function placeLimitOrder(portfolio, order) {
+    if (portfolio.pendingLimitOrder) {
+        return { portfolio, message: "Edit or cancel the pending limit order before placing another." };
+    }
+    return saveLimitOrder(portfolio, order, "Paper limit order placed.");
+}
+
+export function editLimitOrder(portfolio, order) {
+    if (!portfolio.pendingLimitOrder) {
+        return { portfolio, message: "There is no pending limit order to edit." };
+    }
+    return saveLimitOrder(portfolio, order, "Paper limit order updated.");
 }
 
 export function removeLimitOrder(portfolio) {
@@ -54,13 +76,16 @@ export function cancelLimitOrder(portfolio) {
 
 export function checkLimitOrder(portfolio, candle) {
     const order = portfolio.pendingLimitOrder;
-    if (!order || candle.end <= order.placedAt) return { portfolio, filled: false };
+    if (!order || candle.end <= order.placedAt) return { portfolio, filled: false, expired: false };
+    if (order.expiresAt !== undefined && candle.end >= order.expiresAt) {
+        return { portfolio: removeLimitOrder(portfolio), filled: false, expired: true };
+    }
 
     const eligiblePrice = order.side === "BUY" ? candle.price <= order.limitPrice :
         candle.price >= order.limitPrice;
-    if (!eligiblePrice) return { portfolio, filled: false };
+    if (!eligiblePrice) return { portfolio, filled: false, expired: false };
 
     const updated = executePaperTrade(portfolio, candle, order.side, "Limit order", order.buySize, order.sellPercent);
-    if (updated === portfolio) return { portfolio, filled: false };
-    return { portfolio: removeLimitOrder(updated), filled: true };
+    if (updated === portfolio) return { portfolio, filled: false, expired: false };
+    return { portfolio: removeLimitOrder(updated), filled: true, expired: false };
 }

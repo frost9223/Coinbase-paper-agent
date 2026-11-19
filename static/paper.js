@@ -4,7 +4,7 @@ import {
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
-import { cancelLimitOrder, checkLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
+import { cancelLimitOrder, checkLimitOrder, editLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
 const AUTO_INTERVAL = 30_000;
@@ -56,8 +56,8 @@ export function applySignal(portfolio, { signalAvailable = true, ...candle }) {
     }
     const limit = checkLimitOrder(marked, candle);
     if (limit.filled) return recordEquity(limit.portfolio);
-    if (!signalAvailable || rules?.strategyEnabled === false) return recordEquity(marked);
-    return recordExternalFill(marked, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE);
+    if (!signalAvailable || rules?.strategyEnabled === false) return recordEquity(limit.portfolio);
+    return recordExternalFill(limit.portfolio, candle, candle.side, "Strategy", rules?.strategyBuySize ?? BUY_SIZE);
 }
 
 export function applyManualTrade(portfolio, { end, price, side }, action, buySize = BUY_SIZE, sellPercent = 100) {
@@ -89,7 +89,13 @@ function openLedger() {
     });
 }
 
-function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order } = {}) {
+function sameLimitOrder(a, b) {
+    return a && b && a.side === b.side && a.placedAt === b.placedAt &&
+        a.limitPrice === b.limitPrice && a.buySize === b.buySize &&
+        a.sellPercent === b.sellPercent && a.expiresAt === b.expiresAt;
+}
+
+function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder } = {}) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction("portfolios", candle || exitRules || order || action === "CANCEL" ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
@@ -98,12 +104,16 @@ function portfolioFor(database, product, { candle, action, buySize, sellPercent,
         reading.onsuccess = () => {
             const portfolio = reading.result ?? newPortfolio();
             result = { portfolio };
-            if (action === "QUEUE" || action === "CANCEL") {
-                result = action === "QUEUE" ? placeLimitOrder(portfolio, order) : cancelLimitOrder(portfolio);
-                if (result.portfolio !== portfolio) store.put(result.portfolio, product);
+            if (action === "QUEUE") {
+                result = placeLimitOrder(portfolio, order);
+            } else if (action === "EDIT" || action === "CANCEL") {
+                if (sameLimitOrder(expectedOrder, portfolio.pendingLimitOrder)) {
+                    result = action === "EDIT" ? editLimitOrder(portfolio, order) : cancelLimitOrder(portfolio);
+                } else {
+                    result.message = "The pending order changed. Review it before trying again.";
+                }
             } else if (exitRules) {
                 result = { portfolio: { ...portfolio, exitRules }, message: "Paper strategy settings saved." };
-                store.put(result.portfolio, product);
             } else if (candle) {
                 if (action === "CHECK") {
                     const updated = applySignal(portfolio, candle);
@@ -116,6 +126,10 @@ function portfolioFor(database, product, { candle, action, buySize, sellPercent,
                         portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
                         message = "Strategy buy skipped because the amount exceeds your simulated cash.";
                     }
+                    const expiry = portfolio.pendingLimitOrder?.expiresAt;
+                    if (expiry && candle.end >= expiry && !updated.pendingLimitOrder) {
+                        message = message ? `Limit order expired. ${message}` : "Limit order expired.";
+                    }
                     if (!message && candle.signalAvailable === false) {
                         message = "Price checked. Crossover signal unavailable.";
                     }
@@ -123,8 +137,8 @@ function portfolioFor(database, product, { candle, action, buySize, sellPercent,
                 } else {
                     result = applyManualTrade(portfolio, candle, action, buySize, sellPercent);
                 }
-                store.put(result.portfolio, product);
             }
+            if (result.portfolio !== portfolio) store.put(result.portfolio, product);
         };
         transaction.oncomplete = () => resolve(result);
         transaction.onabort = () => reject(transaction.error);
@@ -151,6 +165,17 @@ async function fetchCandle(product, action, signal) {
     return { ...data, price: Number(data.price), signalAvailable: !priceOnly };
 }
 
+function rememberSelection(select) {
+    const key = `coinbase-paper.${select.id}`;
+    try {
+        const saved = localStorage.getItem(key);
+        if (Array.from(select.options).some((option) => option.value === saved)) select.value = saved;
+        select.addEventListener("change", () => {
+            try { localStorage.setItem(key, select.value); } catch { /* Storage is optional. */ }
+        });
+    } catch { /* Storage is optional. */ }
+}
+
 async function setup() {
     const form = document.querySelector("#paper-check");
     const pair = form.elements.product;
@@ -160,6 +185,9 @@ async function setup() {
     const limitForm = document.querySelector("#limit-order");
     const limitFields = limitForm.querySelector("fieldset");
     const cancelLimit = document.querySelector("#cancel-limit");
+    const editLimit = document.querySelector("#edit-limit");
+    const discardEdit = document.querySelector("#discard-limit-edit");
+    let editingOrder;
     const queueLimit = document.querySelector("#queue-limit");
     const limitStatus = document.querySelector("#limit-status");
     const updateLimitControls = () => {
@@ -173,6 +201,9 @@ async function setup() {
     const rulesFields = rulesForm?.querySelector("fieldset");
     const auto = document.querySelector("#auto-check");
     const autoScope = document.querySelector("#auto-scope");
+    for (const select of [pair, document.querySelector("#market-range"), document.querySelector("#market-style")]) {
+        rememberSelection(select);
+    }
     const products = [...pair.options].map(({ value }) => value);
     auto.checked = false;
     autoScope.value = "selected";
@@ -213,12 +244,16 @@ async function setup() {
         if (pending) {
             const magnitude = pending.side === "BUY" ? currency.format(pending.buySize) : `${pending.sellPercent}%`;
             const relation = pending.side === "BUY" ? "at or below" : "at or above";
+            const expiry = pending.expiresAt ?
+                ` Expires ${new Date(pending.expiresAt * 1000).toLocaleString()}.` : "";
             document.querySelector("#pending-limit").textContent =
-                `${pending.side} ${magnitude} · waiting for a later close ${relation} ${currency.format(pending.limitPrice)}.`;
+                `${pending.side} ${magnitude} · waiting for a later close ${relation} ${currency.format(pending.limitPrice)}.${expiry}`;
         } else {
             document.querySelector("#pending-limit").textContent = "No limit order queued for this pair.";
         }
+        if (editingOrder && !sameLimitOrder(editingOrder, pending)) resetLimitForm();
         cancelLimit.hidden = !pending;
+        editLimit.hidden = !pending || Boolean(editingOrder);
         document.querySelector("#price").textContent = mark ? currency.format(mark.price) : "—";
         document.querySelector("#cash").textContent = currency.format(cash);
         document.querySelector("#units").textContent = units.toFixed(8);
@@ -241,6 +276,14 @@ async function setup() {
         showEstimate();
     };
 
+    function resetLimitForm() {
+        editingOrder = undefined;
+        limitForm.reset();
+        updateLimitControls();
+        queueLimit.textContent = "Queue paper limit";
+        discardEdit.hidden = true;
+    }
+
     try {
         const database = await openLedger();
         let activeRun;
@@ -259,12 +302,12 @@ async function setup() {
         const setDisabled = (disabled) => {
             pair.disabled = sellPortion.disabled = amount.disabled = limitFields.disabled = disabled;
             const hasOrder = Boolean(displayedPortfolio?.pendingLimitOrder);
-            cancelLimit.disabled = disabled || !hasOrder;
-            queueLimit.disabled = disabled || hasOrder;
+            cancelLimit.disabled = editLimit.disabled = disabled || !hasOrder;
+            queueLimit.disabled = disabled || (hasOrder && !editingOrder);
             if (rulesFields) rulesFields.disabled = disabled;
             for (const button of buttons) button.disabled = disabled;
         };
-        const run = async (action, automatic = false, { exitRules, order } = {}) => {
+        const run = async (action, automatic = false, { exitRules, order, expectedOrder } = {}) => {
             if (activeRun || restoring) return;
             const buySize = action === "BUY" ? parseBuySize(amount.value) : undefined;
             if (action === "BUY" && buySize === undefined) {
@@ -280,13 +323,13 @@ async function setup() {
             const sellPercent = Number(sellPortion.value);
             setDisabled(true);
             const marketAction = action === "CHECK" || action === "BUY" || action === "SELL";
-            const limitAction = action === "QUEUE" || action === "CANCEL";
+            const limitAction = action === "QUEUE" || action === "EDIT" || action === "CANCEL";
             if (!limitAction) status.textContent = marketAction ? "Checking Coinbase…" : "";
             try {
                 const check = async (target) => {
                     const candle = marketAction ? await fetchCandle(target, action, controller?.signal) : undefined;
                     if (controller?.signal.aborted) return;
-                    return portfolioFor(database, target, { candle, action, buySize, sellPercent, exitRules, order });
+                    return portfolioFor(database, target, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder });
                 };
                 if (automatic && autoScope.value === "all") {
                     const results = await Promise.allSettled(products.map(check));
@@ -312,8 +355,7 @@ async function setup() {
                     rulesForm.elements.strategyEnabled.checked = result.portfolio.exitRules?.strategyEnabled !== false;
                     rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
                     sellPortion.value = "100";
-                    limitForm.reset();
-                    updateLimitControls();
+                    resetLimitForm();
                     limitStatus.textContent = "";
                 }
                 render(product, result.portfolio);
@@ -375,16 +417,49 @@ async function setup() {
         limitForm.elements.side.addEventListener("change", updateLimitControls);
         limitForm.addEventListener("submit", (event) => {
             event.preventDefault();
-            const { side, limitPrice, buySize, sellPercent } = limitForm.elements;
-            void run("QUEUE", false, { order: {
-                side: side.value,
-                limitPrice: limitPrice.valueAsNumber,
-                buySize: buySize.valueAsNumber,
-                sellPercent: Number(sellPercent.value),
-                placedAt: Math.floor(Date.now() / 1000)
-            } });
+            const { side, limitPrice, buySize, sellPercent, duration } = limitForm.elements;
+            const placedAt = Math.floor(Date.now() / 1000);
+            void run(editingOrder ? "EDIT" : "QUEUE", false, {
+                expectedOrder: editingOrder,
+                order: {
+                    side: side.value,
+                    limitPrice: limitPrice.valueAsNumber,
+                    buySize: buySize.valueAsNumber,
+                    sellPercent: Number(sellPercent.value),
+                    placedAt,
+                    expiresAt: Number(duration.value) ? placedAt + Number(duration.value) : null
+                }
+            });
         });
-        cancelLimit.addEventListener("click", () => { void run("CANCEL"); });
+        cancelLimit.addEventListener("click", () => {
+            void run("CANCEL", false, { expectedOrder: displayedPortfolio.pendingLimitOrder });
+        });
+        editLimit.addEventListener("click", () => {
+            editingOrder = displayedPortfolio.pendingLimitOrder;
+            if (!editingOrder) return;
+            const { side, limitPrice, buySize, sellPercent, duration } = limitForm.elements;
+            side.value = editingOrder.side;
+            limitPrice.value = editingOrder.limitPrice;
+            buySize.value = editingOrder.buySize ?? BUY_SIZE;
+            sellPercent.value = editingOrder.sellPercent ?? 100;
+            const seconds = editingOrder.expiresAt ? editingOrder.expiresAt - editingOrder.placedAt : 0;
+            duration.value = [900, 3600, 14400].includes(seconds) ? seconds : 0;
+            updateLimitControls();
+            limitForm.closest("details").open = true;
+            queueLimit.textContent = "Save limit changes";
+            discardEdit.hidden = false;
+            editLimit.hidden = true;
+            queueLimit.disabled = false;
+            limitStatus.textContent = "";
+            limitPrice.focus();
+        });
+        discardEdit.addEventListener("click", () => {
+            resetLimitForm();
+            editLimit.hidden = false;
+            queueLimit.disabled = true;
+            limitStatus.textContent = "";
+            editLimit.focus();
+        });
         rulesForm?.addEventListener("submit", (event) => {
             event.preventDefault();
             const { stopLoss, takeProfit, trailingStop, strategyBuySize, strategyEnabled } = rulesForm.elements;

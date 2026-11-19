@@ -17,8 +17,12 @@ INTERVALS = {
     "60": ("1 minute", "ONE_MINUTE"),
     "300": ("5 minutes", "FIVE_MINUTE"),
     "900": ("15 minutes", "FIFTEEN_MINUTE"),
+    "3600": ("1 hour", "ONE_HOUR"),
 }
-WARMUP = 20
+DEFAULT_FAST = 5
+DEFAULT_SLOW = 20
+MAX_FAST = 20
+MAX_SLOW = 50
 STARTING_CASH = Decimal("1000")
 ORDER_BUDGET = Decimal("10")
 FEE = Decimal("0.006")
@@ -27,11 +31,11 @@ MAX_SLIPPAGE_BPS = Decimal("500")
 
 
 @lru_cache(maxsize=12)
-def historical_prices(product, end, count, interval="60"):
+def historical_prices(product, end, count, interval="60", warmup=DEFAULT_SLOW):
     step = int(interval)
-    start = end - (count + WARMUP) * step
+    start = end - (count + warmup) * step
     response = public(f"/{product}/candles", start=start, end=end,
-                      granularity=INTERVALS[interval][1], limit=count + WARMUP + 1)
+                      granularity=INTERVALS[interval][1], limit=count + warmup + 1)
     candles = {}
     for row in response["candles"]:
         timestamp = int(row["start"])
@@ -42,8 +46,20 @@ def historical_prices(product, end, count, interval="60"):
     return tuple((timestamp, *candles[timestamp]) for timestamp in sorted(candles))
 
 
+def historical_signal(prices, fast, slow):
+    if (fast, slow) == (DEFAULT_FAST, DEFAULT_SLOW):
+        return crossover(prices)
+    previous = sum(prices[-fast - 1:-1]) * slow - sum(prices[:-1]) * fast
+    current = sum(prices[-fast:]) * slow - sum(prices[-slow:]) * fast
+    if previous <= 0 < current:
+        return "BUY"
+    if previous >= 0 > current:
+        return "SELL"
+    return "HOLD"
+
+
 def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE,
-             slippage_bps=Decimal(0)):
+             slippage_bps=Decimal(0), fast=DEFAULT_FAST, slow=DEFAULT_SLOW):
     cash = STARTING_CASH
     units = Decimal(0)
     first = next(index for index, (timestamp, _, _) in enumerate(prices) if timestamp >= start)
@@ -103,7 +119,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         hold_peak = max(hold_peak, hold_equity)
         hold_drawdown = max(hold_drawdown, (hold_peak - hold_equity) / hold_peak * 100)
         equity_history.append((timestamp + step, equity, hold_equity))
-        pending = crossover(closes[index - WARMUP:index + 1]) if consecutive > WARMUP else "HOLD"
+        pending = historical_signal(closes[index - slow:index + 1], fast, slow) if consecutive > slow else "HOLD"
         reason = "Crossover"
         if entry is not None:
             change = (closed - entry) / entry * 100
@@ -130,13 +146,14 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     }
 
 
-def fills_csv(fills, product, step):
+def fills_csv(fills, product, step, fast=DEFAULT_FAST, slow=DEFAULT_SLOW, slippage_bps=Decimal(0)):
     output = StringIO(newline="")
     rows = writer(output)
-    rows.writerow(("timestamp_utc", "product", "candle_minutes", "side", "reason", "units", "price_usd"))
+    rows.writerow(("timestamp_utc", "product", "candle_minutes", "side", "reason", "units", "price_usd",
+                   "fast_sma_period", "slow_sma_period", "slippage_bps"))
     for fill in fills:
         rows.writerow((fill["time"].isoformat(), product, step // MINUTE, fill["side"], fill["reason"],
-                       format(fill["units"], "f"), format(fill["price"], "f")))
+                       format(fill["units"], "f"), format(fill["price"], "f"), fast, slow, slippage_bps))
     return b64encode(output.getvalue().encode("utf-8")).decode("ascii")
 
 
@@ -156,6 +173,17 @@ def read_amount(raw, name, maximum=None, optional=False, *, minimum=CENT):
     return value
 
 
+def read_period(raw, name, minimum, maximum):
+    message = f"Enter a whole number from {minimum} to {maximum} for the {name}."
+    try:
+        period = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError(message) from exc
+    if period.is_finite() and minimum <= period <= maximum and period == period.to_integral_value():
+        return int(period)
+    raise ValueError(message)
+
+
 @backtest.route("/backtest", methods=["GET", "POST"])
 def index():
     product = request.form.get("product", PRODUCTS[0])
@@ -165,7 +193,10 @@ def index():
     stop_text = request.form.get("stop_loss", "")
     profit_text = request.form.get("take_profit", "")
     slippage_text = request.form.get("slippage_bps", "0")
+    fast_text = request.form.get("fast_period", str(DEFAULT_FAST))
+    slow_text = request.form.get("slow_period", str(DEFAULT_SLOW))
     result = error = period = export = None
+    strategy = None
     status = 200
 
     if request.method == "POST":
@@ -179,6 +210,10 @@ def index():
                 take_profit = read_amount(profit_text, "take-profit percentage", optional=True)
                 slippage_bps = read_amount(slippage_text, "slippage amount in basis points", MAX_SLIPPAGE_BPS,
                                            optional=True, minimum=Decimal(0)) or Decimal(0)
+                fast = read_period(fast_text, "fast SMA period", 2, MAX_FAST)
+                slow = read_period(slow_text, "slow SMA period", 3, MAX_SLOW)
+                if fast >= slow:
+                    raise ValueError("The slow SMA period must be longer than the fast SMA period.")
             except ValueError as exc:
                 error = str(exc)
                 status = 400
@@ -189,19 +224,21 @@ def index():
                 count = int(window)
                 start = end - count * step
                 try:
-                    prices = historical_prices(product, end, count, interval)
+                    prices = historical_prices(product, end, count, interval, slow)
                 except (OSError, ValueError, KeyError, TypeError):
                     error = "Coinbase did not return usable candles. Try again shortly."
                     status = 503
                 else:
-                    result = simulate(prices, start, budget, stop_loss, take_profit, step, slippage_bps)
+                    result = simulate(prices, start, budget, stop_loss, take_profit, step, slippage_bps, fast, slow)
+                    strategy = (fast, slow, slippage_bps)
                     period = tuple(datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y %H:%M UTC")
                                    for t in (start, end))
                     if result["fills"]:
-                        export = fills_csv(result["fills"], product, step)
+                        export = fills_csv(result["fills"], product, step, fast, slow, slippage_bps)
 
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
                            window=window, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
                            slippage=slippage_text, max_slippage=MAX_SLIPPAGE_BPS,
+                           fast=fast_text, slow=slow_text, max_fast=MAX_FAST, max_slow=MAX_SLOW, strategy=strategy,
                            intervals=INTERVALS, interval=interval, result=result, error=error, period=period,
                            export=export), status

@@ -91,3 +91,7 @@ You can queue one limit order per pair. A buy uses a dollar amount and a sell us
 When Coinbase returns the latest completed close but the crossover window is incomplete, paper checks can still evaluate saved exits and pending limit orders. Crossover trades wait for a complete signal. These browser-based checks run only while you check manually or keep auto checks active on the visible page.
 
 Historical backtests support optional slippage in basis points and show each strategy's equity over time. The market chart displays Coinbase volume where available. Trade history supports date filtering and paging.
+
+Queued limit orders can be edited or given a 15-minute, 1-hour, or 4-hour expiration. Saving an edit starts a new order window. If a checked candle closes at or after expiration, the simulator removes the order before it can fill.
+
+The dashboard remembers the selected pair, chart range, and line or candlestick setting in this browser. Auto checks still start off after reload. Expand a trade to see its gross value, fee, and net cash change. These values are also included in the trade CSV. The historical backtest supports custom fast and slow moving-average periods and one-hour candles. Those settings apply only to the backtest.

@@ -10,6 +10,13 @@ const AXIS_USD = new Intl.NumberFormat(undefined, {
 const PERCENT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
 const TRADE_PAGE_SIZE = 20;
 
+function fillEconomics({ side, price, units }) {
+    const gross = price * units;
+    const fee = gross * PAPER_FEE;
+    const cashChange = side === "BUY" ? -gross - fee : gross - fee;
+    return { gross, fee, cashChange };
+}
+
 export function tradeAnalytics(trades) {
     let volume = 0;
     let fees = 0;
@@ -19,18 +26,18 @@ export function tradeAnalytics(trades) {
     let remainingUnits = 0;
     let positionNet = 0;
 
-    for (const { side, price, units } of trades) {
-        const gross = price * units;
-        const fee = gross * PAPER_FEE;
+    for (const trade of trades) {
+        const { side, units } = trade;
+        const { gross, fee, cashChange } = fillEconomics(trade);
         volume += gross;
         fees += fee;
         if (side === "BUY") {
             remainingUnits = units;
-            positionNet = -gross - fee;
+            positionNet = cashChange;
             continue;
         }
         remainingUnits -= units;
-        positionNet += gross - fee;
+        positionNet += cashChange;
         if (remainingUnits === 0) {
             closed += 1;
             if (positionNet >= 0.005) wins += 1;
@@ -63,11 +70,13 @@ function quoteCell(value) {
 }
 
 export function tradesCsv(product, trades) {
-    const header = "Pair,Candle close (UTC),Side,Source,Price (USD),Units";
-    const rows = trades.map((trade) => [
-        product, new Date(trade.end * 1000).toISOString(), trade.side,
-        trade.source ?? "Strategy", trade.price, trade.units
-    ].map(quoteCell).join(","));
+    const header = "Pair,Candle close (UTC),Side,Source,Price (USD),Units,Gross notional (USD),Simulated fee (USD),Net cash change (USD)";
+    const rows = trades.map((trade) => {
+        const { gross, fee, cashChange } = fillEconomics(trade);
+        return [product, new Date(trade.end * 1000).toISOString(), trade.side,
+            trade.source ?? "Strategy", trade.price, trade.units, gross, fee, cashChange]
+            .map(quoteCell).join(",");
+    });
     return [header, ...rows].join("\r\n") + "\r\n";
 }
 
@@ -81,6 +90,32 @@ function downloadTrades(product, trades) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function fillRow(trade, index, open) {
+    const item = document.createElement("li");
+    const details = document.createElement("details");
+    const heading = document.createElement("summary");
+    const values = document.createElement("dl");
+    const time = new Date(trade.end * 1000).toLocaleString();
+    const { gross, fee, cashChange } = fillEconomics(trade);
+    details.dataset.tradeIndex = index;
+    details.open = open;
+    heading.textContent = `${trade.source ?? "Strategy"} ${trade.side} ${trade.units.toFixed(8)} at ${USD.format(trade.price)} · ${time}`;
+    for (const [label, value] of [
+        ["Gross notional", USD.format(gross)],
+        ["Simulated fee", USD.format(fee)],
+        ["Net cash change", SIGNED_USD.format(cashChange)]
+    ]) {
+        const term = document.createElement("dt");
+        const amount = document.createElement("dd");
+        term.textContent = label;
+        amount.textContent = value;
+        values.append(term, amount);
+    }
+    details.append(heading, values);
+    item.append(details);
+    return item;
 }
 
 function drawEquity(canvas, history, summary) {
@@ -185,25 +220,25 @@ export function setupPortfolioView() {
         const source = sourceFilter?.value ?? "ALL";
         const period = Number(periodFilter?.value);
         const cutoff = Number.isFinite(period) ? Date.now() / 1000 - period : -Infinity;
-        const trades = current.trades.filter((trade) =>
-            (filter.value === "ALL" || filter.value === trade.side) &&
-            (source === "ALL" || source === (trade.source ?? "Strategy")) &&
-            trade.end >= cutoff);
-        const rows = trades.slice(-tradeLimit).reverse().map((trade) => {
-            const item = document.createElement("li");
-            const time = new Date(trade.end * 1000).toLocaleString();
-            item.textContent = `${trade.source ?? "Strategy"} ${trade.side} ${trade.units.toFixed(8)} at ${USD.format(trade.price)} · ${time}`;
-            return item;
+        const open = new Set(Array.from(list.querySelectorAll("details[open]"),
+            (details) => Number(details.dataset.tradeIndex)));
+        const matching = [];
+        current.trades.forEach((trade, index) => {
+            if ((filter.value === "ALL" || filter.value === trade.side) &&
+                (source === "ALL" || source === (trade.source ?? "Strategy")) &&
+                trade.end >= cutoff) matching.push(index);
         });
+        const rows = matching.slice(-tradeLimit).reverse().map((index) =>
+            fillRow(current.trades[index], index, open.has(index)));
         empty.hidden = rows.length > 0;
         empty.textContent = current.trades.length ? "No trades match this filter." : "No trades for this pair yet.";
         exportButton.disabled = current.trades.length === 0;
         list.replaceChildren(...rows);
         if (tradeCount) {
-            tradeCount.hidden = trades.length === 0;
-            tradeCount.textContent = `Showing ${rows.length} of ${trades.length} ${trades.length === 1 ? "fill" : "fills"}`;
+            tradeCount.hidden = matching.length === 0;
+            tradeCount.textContent = `Showing ${rows.length} of ${matching.length} ${matching.length === 1 ? "fill" : "fills"}`;
         }
-        if (showMore) showMore.hidden = rows.length >= trades.length;
+        if (showMore) showMore.hidden = rows.length >= matching.length;
     };
     const resetTradePage = () => {
         tradeLimit = TRADE_PAGE_SIZE;
@@ -221,7 +256,10 @@ export function setupPortfolioView() {
     new ResizeObserver(renderChart).observe(chart);
 
     return (selectedProduct, portfolio) => {
-        if (selectedProduct !== product) tradeLimit = TRADE_PAGE_SIZE;
+        if (selectedProduct !== product) {
+            tradeLimit = TRADE_PAGE_SIZE;
+            list.replaceChildren();
+        }
         product = selectedProduct;
         current = portfolio;
         renderChart();

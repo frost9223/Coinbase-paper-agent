@@ -25,6 +25,24 @@ def candle_volume(row):
     return value if value.is_finite() and value >= 0 else None
 
 
+def candle_prices(row, close):
+    if row is None:
+        return None, None, None
+
+    def price(key):
+        try:
+            return positive(row[key])
+        except (KeyError, ValueError):
+            return None
+
+    opening, high, low = (price(key) for key in ("open", "high", "low"))
+    if high is None or low is None or not low <= close <= high:
+        return None, None, None
+    if opening is not None and not low <= opening <= high:
+        opening = None
+    return opening, high, low
+
+
 def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
     """Keep visible gaps and require the same contiguous recent window as the agent."""
     rows_by_start = {
@@ -39,17 +57,26 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
 
     series = []
     volumes = []
+    highs = []
+    lows = []
     for i in range(SLOW_WINDOW - 1, len(prices)):
         fast_window = prices[i - FAST_WINDOW + 1:i + 1]
         slow_window = prices[i - SLOW_WINDOW + 1:i + 1]
         fast = sum(fast_window) / FAST_WINDOW if None not in fast_window else None
         slow = sum(slow_window) / SLOW_WINDOW if None not in slow_window else None
+        opening, high, low = candle_prices(rows[i], prices[i])
+        if high is not None:
+            highs.append(high)
+            lows.append(low)
         volume = candle_volume(rows[i])
         if volume is not None:
             volumes.append(volume)
         series.append({
             "end": starts[i] + MINUTE,
             "close": str(prices[i]) if prices[i] is not None else None,
+            "open": str(opening) if opening is not None else None,
+            "high": str(high) if high is not None else None,
+            "low": str(low) if low is not None else None,
             "fast": str(fast) if fast is not None else None,
             "slow": str(slow) if slow is not None else None,
             "volume": str(volume) if volume is not None else None,
@@ -64,14 +91,14 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
     available = [row for row in rows[-minutes:] if row is not None]
     close_start = positive(available[0]["close"])
     close_end = positive(available[-1]["close"])
-    has_range = all("high" in row and "low" in row for row in available)
+    has_range = len(highs) == len(available)
     stats = {
         "available": len(available),
         "expected": minutes,
         "volume": str(sum(volumes)) if volumes else None,
         "volume_available": len(volumes),
-        "high": str(max(positive(row["high"]) for row in available)) if has_range else None,
-        "low": str(min(positive(row["low"]) for row in available)) if has_range else None,
+        "high": str(max(highs)) if has_range else None,
+        "low": str(min(lows)) if has_range else None,
         "change": str((close_end - close_start) / close_start * 100) if len(available) > 1 else None,
     }
     return {"end": end, "side": side, "relationship": relationship, "series": series, "stats": stats}
