@@ -1,0 +1,117 @@
+.ns-nav,
+.ns-nav * {
+  box-sizing: border-box;
+}
+.ns-nav {
+  max-width: 77rem;
+  margin: 0 auto 1.7rem;
+  min-height: 4.7rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 2rem;
+  padding: 0 0.25rem 0.85rem;
+  border-bottom: 1px solid #34445d;
+  font:
+    500 0.91rem/1.35 "Instrument Sans",
+    system-ui,
+    sans-serif;
+  color: #eff5ff;
+}
+.ns-nav a {
+  color: inherit;
+  text-decoration: none;
+}
+.ns-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-weight: 760;
+  letter-spacing: -0.025em;
+  font-size: 1.15rem;
+  white-space: nowrap;
+}
+.ns-brand small {
+  display: block;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  font:
+    600 0.6rem/1.6 "IBM Plex Mono",
+    monospace;
+  color: #a9d3ff;
+}
+.ns-mark {
+  display: grid;
+  place-items: center;
+  width: 2.28rem;
+  height: 2.28rem;
+  background: #a9d3ff;
+  color: #102337;
+  border-radius: 0.6rem;
+  font: italic 900 1.65rem/1 system-ui;
+  box-shadow: inset -0.32rem -0.32rem 0 #83b7e7;
+}
+.ns-links {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  margin: auto;
+  flex-wrap: wrap;
+}
+.ns-links a,
+.ns-account {
+  padding: 0.52rem 0.68rem;
+  border-radius: 0.45rem;
+}
+.ns-links a {
+  color: #c4d1e0;
+}
+.ns-links a[aria-current],
+.ns-links a:hover,
+.ns-account:hover {
+  background: #23334a;
+  color: white;
+}
+.ns-account {
+  border: 1px solid #486076;
+  white-space: nowrap;
+  font-size: 0.87rem;
+}
+.ns-account span {
+  color: #a9d3ff;
+}
+.ns-skip {
+  position: absolute;
+  left: 1rem;
+  top: -8rem;
+  background: white;
+  color: #13253b;
+  padding: 0.6rem;
+  z-index: 5;
+}
+.ns-skip:focus {
+  top: 0.5rem;
+}
+.ns-nav a:focus-visible,
+.ns-skip:focus-visible {
+  outline: 3px solid #a9d3ff;
+  outline-offset: 2px;
+}
+@media (max-width: 54rem) {
+  .ns-nav {
+    gap: 0.65rem;
+    justify-content: space-between;
+  }
+  .ns-links {
+    order: 3;
+    width: 100%;
+    margin: 0;
+    gap: 0.15rem;
+  }
+  .ns-links a {
+    padding: 0.45rem 0.55rem;
+  }
+  .ns-account {
+    margin-left: auto;
+  }
+}

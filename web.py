@@ -6,10 +6,12 @@ from flask import Flask, jsonify, render_template_string, url_for
 from agent import MINUTE, PRODUCTS, positive, public, signal
 from backtest import backtest
 from market import market
+from northsignal import install
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
 app.register_blueprint(market)
+install(app)
 
 PAGE = """
 <!doctype html>
@@ -77,7 +79,8 @@ PAGE = """
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
 </style>
-<main>
+{% include "_nav.html" %}
+<main id="content">
   <header>
     <h1>Coinbase Paper Trading</h1>
     <a href="{{ backtest_url }}">Historical backtest</a>
@@ -371,7 +374,7 @@ def health():
     return "ok"
 
 
-@app.get("/")
+@app.get("/paper")
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),

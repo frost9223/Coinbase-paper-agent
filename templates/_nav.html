@@ -1,0 +1,11 @@
+<link rel="stylesheet" href="{{ url_for('static', filename='navigation.css') }}">
+<a class="ns-skip" href="#content">Skip to content</a>
+<nav class="ns-nav" aria-label="Main navigation">
+  <a class="ns-brand" href="{{ url_for('research.home') }}"><span class="ns-mark" aria-hidden="true">N</span><span>North Signal<small>AI Analytics</small></span></a>
+  <div class="ns-links">
+    {% for label, endpoint in [('Home','research.home'),('Paper trading','dashboard'),('AI analytics','research.metrics'),('Strategy lab','research.lab'),('Pricing','research.pricing')] %}
+    <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint or (request.endpoint == 'research.explain' and endpoint == 'research.metrics') %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </div>
+  <a class="ns-account" href="{{ url_for('account.overview') }}">Account <span aria-hidden="true">→</span></a>
+</nav>
