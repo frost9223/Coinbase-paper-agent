@@ -13,6 +13,9 @@
   label { display: block; margin-bottom: .35rem; }
   select, input, button { font: inherit; padding: .6rem; border-radius: .5rem; }
   input { width: 9rem; }
+  .compare-option { display: flex; align-items: center; gap: .4rem; }
+  .compare-option input { width: auto; }
+  .compare-option label { margin: 0; }
   button { background: #a9d3ff; color: #101927; border: 0; font-weight: 650; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { padding: .45rem .2rem; border-bottom: 1px solid #42536e; text-align: right; }
@@ -70,6 +73,10 @@
       <input id="test-profit" name="take_profit" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ take_profit }}">
     </div>
     <div>
+      <label for="test-trailing-stop">Trailing stop (%)</label>
+      <input id="test-trailing-stop" name="trailing_stop" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ trailing_stop }}">
+    </div>
+    <div>
       <label for="test-slippage">Slippage (bps)</label>
       <input id="test-slippage" name="slippage_bps" type="number" min="0" max="{{ max_slippage }}" step="0.01" inputmode="decimal" aria-describedby="slippage-note" value="{{ slippage }}">
     </div>
@@ -80,6 +87,10 @@
     <div>
       <label for="test-slow">Slow SMA (candles)</label>
       <input id="test-slow" name="slow_period" type="number" min="3" max="{{ max_slow }}" step="1" inputmode="numeric" value="{{ slow }}" required>
+    </div>
+    <div class="compare-option">
+      <input id="test-compare" name="compare_default" type="checkbox" value="1" {% if compare_default %}checked{% endif %}>
+      <label for="test-compare">Compare with 5/20 SMA</label>
     </div>
     <button type="submit">Run backtest</button>
   </form>
@@ -179,6 +190,22 @@
       </tbody>
     </table>
     <p>Max drawdown is the biggest percentage drop from a prior equity high, measured at candle closes.</p>
+    {% if compare_default %}
+      <h3 id="comparison-heading">5/20 SMA comparison</h3>
+      {% if comparison %}
+        <p>Both strategies use the same available candles, buy amount, fees, slippage, and exit settings.</p>
+        <table aria-labelledby="comparison-heading">
+          <thead><tr><th scope="col">Metric</th><th scope="col">{{ strategy[0] }}/{{ strategy[1] }} SMA</th><th scope="col">5/20 SMA</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Ending equity</th><td>${{ "{:,.2f}".format(result.equity) }}</td><td>${{ "{:,.2f}".format(comparison.equity) }}</td></tr>
+            <tr><th scope="row">Net P/L (USD)</th><td>{{ "{:+,.2f}".format(result.pnl) }}</td><td>{{ "{:+,.2f}".format(comparison.pnl) }}</td></tr>
+            <tr><th scope="row">Max drawdown</th><td>{{ "{:.2f}%".format(result.drawdown) }}</td><td>{{ "{:.2f}%".format(comparison.drawdown) }}</td></tr>
+            <tr><th scope="row">Closed trades</th><td>{{ result.sells }}</td><td>{{ comparison.sells }}</td></tr>
+          </tbody>
+        </table>
+      {% endif %}
+      {% if comparison_message %}<p>{{ comparison_message }}</p>{% endif %}
+    {% endif %}
     <h2>Closed trades</h2>
     <dl>
       <dt>Realized P/L (USD)</dt><dd>{{ "{:+,.2f}".format(result.realized_pnl) }}</dd>
@@ -210,7 +237,8 @@
   <details>
     <summary>How fills and fees are modeled</summary>
     <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
-    <p>The strategy compares a fast and a slow simple moving average (SMA) of completed closes. A crossover requires one more consecutive close than the slow period. Optional exit rules compare the candle close with the entry price before fees. A triggered rule takes priority over the crossover. Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The benchmark buy uses the same slippage setting. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
+    <p>The strategy compares a fast and a slow simple moving average (SMA) of completed closes. A crossover requires one more consecutive close than the slow period. A fixed stop loss or take profit compares the close with the entry price before fees. A trailing stop tracks the highest checked close since entry, starting at the entry price. A triggered rule takes priority over the crossover.</p>
+    <p>Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The buy-and-hold benchmark uses the same slippage setting for its buy. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
     <p>Earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. These settings apply only to this replay.</p>
   </details>
 </main>

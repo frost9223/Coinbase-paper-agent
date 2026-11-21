@@ -44,7 +44,8 @@ PAGE = """
     .market-panel { order: 2; }
     .settings-panel { order: 3; }
     .history-panel { order: 4; }
-    .backup-panel { order: 5; }
+    .backup-panel { order: 6; }
+    .journal-panel { order: 5; }
     .limit-panel { order: 0; }
   }
   label { display: block; margin-bottom: .35rem; }
@@ -359,6 +360,11 @@ PAGE = """
   <ol id="history" aria-label="Most recent paper trades"></ol>
   <button id="trade-more" type="button" class="secondary" hidden>Show more trades</button>
   </section>
+  <section class="panel journal-panel" aria-labelledby="journal-heading">
+    <h2 id="journal-heading">Closed-position journal</h2>
+    <p id="round-trips-empty">Fully closed paper positions will appear here.</p>
+    <ol id="round-trips" aria-label="Recent closed positions"></ol>
+  </section>
   </div>
   </div>
 </main>
@@ -375,7 +381,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="7"))
+                                  script=url_for("static", filename="paper.js", v="8"))
 
 
 @app.get("/signal/<product>")

@@ -59,7 +59,7 @@ def historical_signal(prices, fast, slow):
 
 
 def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE,
-             slippage_bps=Decimal(0), fast=DEFAULT_FAST, slow=DEFAULT_SLOW):
+             slippage_bps=Decimal(0), fast=DEFAULT_FAST, slow=DEFAULT_SLOW, trailing_stop=None):
     cash = STARTING_CASH
     units = Decimal(0)
     first = next(index for index, (timestamp, _, _) in enumerate(prices) if timestamp >= start)
@@ -67,6 +67,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     pending = "HOLD"
     reason = "Crossover"
     entry = None
+    trailing_peak = None
     fills = []
     equity_history = [(start, STARTING_CASH, STARTING_CASH)]
     buys = sells = wins = 0
@@ -92,6 +93,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         if pending == "BUY" and units == 0 and cash >= budget:
             cash -= budget
             fill_price = entry = opened * buy_multiplier
+            trailing_peak = entry
             units = filled_units = budget / (fill_price * (1 + FEE))
             buys += 1
         elif pending == "SELL" and units > 0:
@@ -107,6 +109,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
                 loss -= closed_pnl
             units = Decimal(0)
             entry = None
+            trailing_peak = None
             sells += 1
         if filled_units:
             fills.append({"time": datetime.fromtimestamp(timestamp, UTC), "side": pending,
@@ -122,11 +125,14 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
         pending = historical_signal(closes[index - slow:index + 1], fast, slow) if consecutive > slow else "HOLD"
         reason = "Crossover"
         if entry is not None:
+            trailing_peak = max(trailing_peak, closed)
             change = (closed - entry) / entry * 100
             if stop_loss is not None and change <= -stop_loss:
                 pending, reason = "SELL", "Stop loss"
             elif take_profit is not None and change >= take_profit:
                 pending, reason = "SELL", "Take profit"
+            elif trailing_stop is not None and closed * 100 <= trailing_peak * (100 - trailing_stop):
+                pending, reason = "SELL", "Trailing stop"
 
     return {
         "candles": len(prices) - first,
@@ -192,10 +198,13 @@ def index():
     budget_text = request.form.get("budget", str(ORDER_BUDGET))
     stop_text = request.form.get("stop_loss", "")
     profit_text = request.form.get("take_profit", "")
+    trailing_text = request.form.get("trailing_stop", "")
     slippage_text = request.form.get("slippage_bps", "0")
     fast_text = request.form.get("fast_period", str(DEFAULT_FAST))
     slow_text = request.form.get("slow_period", str(DEFAULT_SLOW))
+    compare_default = request.form.get("compare_default") == "1"
     result = error = period = export = None
+    comparison = comparison_message = None
     strategy = None
     status = 200
 
@@ -208,6 +217,7 @@ def index():
                 budget = read_amount(budget_text, "buy amount", STARTING_CASH)
                 stop_loss = read_amount(stop_text, "stop-loss percentage", Decimal("99.99"), optional=True)
                 take_profit = read_amount(profit_text, "take-profit percentage", optional=True)
+                trailing_stop = read_amount(trailing_text, "trailing-stop percentage", Decimal("99.99"), optional=True)
                 slippage_bps = read_amount(slippage_text, "slippage amount in basis points", MAX_SLIPPAGE_BPS,
                                            optional=True, minimum=Decimal(0)) or Decimal(0)
                 fast = read_period(fast_text, "fast SMA period", 2, MAX_FAST)
@@ -223,13 +233,24 @@ def index():
                 end = (int(time.time()) - MINUTE) // step * step
                 count = int(window)
                 start = end - count * step
+                warmup = max(slow, DEFAULT_SLOW) if compare_default else slow
                 try:
-                    prices = historical_prices(product, end, count, interval, slow)
+                    prices = historical_prices(product, end, count, interval, warmup)
                 except (OSError, ValueError, KeyError, TypeError):
                     error = "Coinbase did not return usable candles. Try again shortly."
                     status = 503
                 else:
-                    result = simulate(prices, start, budget, stop_loss, take_profit, step, slippage_bps, fast, slow)
+                    settings = {"budget": budget, "stop_loss": stop_loss, "take_profit": take_profit,
+                                "step": step, "slippage_bps": slippage_bps, "trailing_stop": trailing_stop}
+                    result = simulate(prices, start, fast=fast, slow=slow, **settings)
+                    if compare_default:
+                        if (fast, slow) == (DEFAULT_FAST, DEFAULT_SLOW):
+                            comparison_message = "The selected SMA periods already match 5/20. Both runs would be identical."
+                        else:
+                            comparison = simulate(prices, start, **settings)
+                            if result["fills"] == comparison["fills"]:
+                                comparison_message = ("Both strategies produced the same fills in this window." if result["fills"]
+                                                      else "Neither strategy opened a position in this window.")
                     strategy = (fast, slow, slippage_bps)
                     period = tuple(datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y %H:%M UTC")
                                    for t in (start, end))
@@ -238,6 +259,8 @@ def index():
 
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
                            window=window, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
+                           trailing_stop=trailing_text, compare_default=compare_default, comparison=comparison,
+                           comparison_message=comparison_message,
                            slippage=slippage_text, max_slippage=MAX_SLIPPAGE_BPS,
                            fast=fast_text, slow=slow_text, max_fast=MAX_FAST, max_slow=MAX_SLOW, strategy=strategy,
                            intervals=INTERVALS, interval=interval, result=result, error=error, period=period,

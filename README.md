@@ -99,3 +99,5 @@ The dashboard remembers the selected pair, chart range, and line or candlestick 
 Use **Check both pairs** to evaluate BTC-USD and ETH-USD once. **Refresh chart** fetches a market snapshot without processing a paper trade. The market panel reports candle coverage and the time of the latest available close.
 
 An optional strategy entry cooldown blocks new crossover buys for the configured number of minutes after a sell. An optional maximum strategy loss blocks crossover buys when a pair is flat and its cash has reached the allowed loss from the initial $1,000. These limits leave simulated manual orders, queued limit orders, and exits available.
+
+The closed-position journal combines partial exits into one completed position. It shows the entry and final exit candle, time held, fee-adjusted result, and final exit reason. Historical backtests can model trailing stops and compare custom settings with the default 5/20 crossover on the same candles and with the same fees, slippage, and exits.

@@ -20,11 +20,12 @@ function fillEconomics({ side, price, units }) {
 export function tradeAnalytics(trades) {
     let volume = 0;
     let fees = 0;
-    let closed = 0;
     let wins = 0;
     let net = 0;
+    let entry;
     let remainingUnits = 0;
     let positionNet = 0;
+    const roundTrips = [];
 
     for (const trade of trades) {
         const { side, units } = trade;
@@ -32,19 +33,21 @@ export function tradeAnalytics(trades) {
         volume += gross;
         fees += fee;
         if (side === "BUY") {
+            entry = trade;
             remainingUnits = units;
             positionNet = cashChange;
             continue;
         }
         remainingUnits -= units;
         positionNet += cashChange;
-        if (remainingUnits === 0) {
-            closed += 1;
+        if (entry && remainingUnits === 0) {
+            roundTrips.push({ entry, exit: trade, net: positionNet });
+            entry = undefined;
             if (positionNet >= 0.005) wins += 1;
             net += positionNet;
         }
     }
-    return { volume, fees, closed, wins, net };
+    return { volume, fees, closed: roundTrips.length, wins, net, roundTrips };
 }
 
 function historyInRange(history, duration) {
@@ -115,6 +118,34 @@ function fillRow(trade, index, open) {
     }
     details.append(heading, values);
     item.append(details);
+    return item;
+}
+
+function holdDuration(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor(minutes / 60) % 24;
+    return [days && `${days}d`, hours && `${hours}h`, `${minutes % 60}m`]
+        .filter(Boolean).join(" ");
+}
+
+function candleTime(end) {
+    const date = new Date(end * 1000);
+    const time = document.createElement("time");
+    time.dateTime = date.toISOString();
+    time.textContent = date.toLocaleString();
+    return time;
+}
+
+function roundTripRow({ entry, exit, net }) {
+    const item = document.createElement("li");
+    const outcome = document.createElement("strong");
+    outcome.textContent = `${SIGNED_USD.format(net)} realized P/L`;
+    const timing = document.createElement("div");
+    timing.append("Entered ", candleTime(entry.end), " · Exited ", candleTime(exit.end));
+    const detail = document.createElement("div");
+    detail.textContent = `Held ${holdDuration(exit.end - entry.end)} · Final exit ${exit.source ?? "Strategy"}`;
+    item.append(outcome, timing, detail);
     return item;
 }
 
@@ -198,6 +229,8 @@ export function setupPortfolioView() {
     const tradeCount = document.querySelector("#trade-count");
     const results = document.querySelector("#trade-results");
     const costs = document.querySelector("#trade-costs");
+    const roundTripList = document.querySelector("#round-trips");
+    const roundTripEmpty = document.querySelector("#round-trips-empty");
     const exportButton = document.querySelector("#export-trades");
     const empty = document.querySelector("#empty-history");
     const list = document.querySelector("#history");
@@ -264,7 +297,7 @@ export function setupPortfolioView() {
         current = portfolio;
         renderChart();
         renderTrades();
-        const { volume, fees, closed, wins, net } = tradeAnalytics(portfolio.trades);
+        const { volume, fees, closed, wins, net, roundTrips } = tradeAnalytics(portfolio.trades);
         if (results) {
             const winRate = closed ? PERCENT.format(wins / closed) : "—";
             const rounds = closed === 1 ? "position closed" : "positions closed";
@@ -273,5 +306,10 @@ export function setupPortfolioView() {
         if (costs) {
             costs.textContent = `${USD.format(fees)} in simulated fees · ${USD.format(volume)} in gross volume`;
         }
+        if (roundTripList) {
+            const rows = roundTrips.slice(-TRADE_PAGE_SIZE).reverse().map(roundTripRow);
+            roundTripList.replaceChildren(...rows);
+        }
+        if (roundTripEmpty) roundTripEmpty.hidden = closed > 0;
     };
 }
