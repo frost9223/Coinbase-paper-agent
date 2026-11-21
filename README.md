@@ -103,3 +103,5 @@ An optional strategy entry cooldown blocks new crossover buys for the configured
 The closed-position journal combines partial exits into one completed position. It shows the entry and final exit candle, time held, fee-adjusted result, and final exit reason. Historical backtests can model trailing stops and compare custom settings with the default 5/20 crossover on the same candles and with the same fees, slippage, and exits.
 
 The paper dashboard also supports a fast SMA from 2 to 20 candles and a longer slow SMA up to 50 candles, saved separately for BTC-USD and ETH-USD. Its chart and strategy checks use the same saved periods. Changing periods clears the old signal and keeps the last portfolio mark. Legacy portfolios start at 5/20. The terminal agent retains its original 5/20 strategy.
+
+Auto paper checks show the next scheduled check, the last completed check, and feed errors during the current session. On browsers that support screen wake lock, you can opt in to keeping the screen on while auto checks are active and the page is visible.

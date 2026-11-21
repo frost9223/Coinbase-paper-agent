@@ -4,6 +4,7 @@ import {
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
+import { setupWakeLock } from "./wake-lock.js";
 import { cancelLimitOrder, checkLimitOrder, editLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
@@ -177,12 +178,29 @@ async function fetchCandle(product, action, signal, periods) {
     const path = encodeURIComponent(product);
     const query = periods && !samePeriods(periods, strategyPeriods()) ?
         `?fast=${periods.fast}&slow=${periods.slow}` : "";
-    let response = await fetch(`/${route}/${path}${query}`, { signal });
-    const priceOnly = action === "CHECK" && response.status === 503;
-    if (priceOnly) response = await fetch(`/quote/${path}`, { signal });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Market data unavailable.");
-    return { ...data, price: Number(data.price), signalAvailable: !priceOnly };
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+        timedOut = true;
+        request.abort();
+    }, 25_000);
+    try {
+        let response = await fetch(`/${route}/${path}${query}`, { signal: request.signal });
+        const priceOnly = action === "CHECK" && response.status === 503;
+        if (priceOnly) response = await fetch(`/quote/${path}`, { signal: request.signal });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Market data unavailable.");
+        return { ...data, price: Number(data.price), signalAvailable: !priceOnly };
+    } catch (error) {
+        if (timedOut) throw new Error("Coinbase data request timed out. Try again.");
+        throw error;
+    } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", cancel);
+    }
 }
 
 function rememberSelection(select) {
@@ -221,6 +239,9 @@ async function setup() {
     const rulesFields = rulesForm?.querySelector("fieldset");
     const auto = document.querySelector("#auto-check");
     const autoScope = document.querySelector("#auto-scope");
+    const sessionStatus = document.querySelector("#auto-session-status");
+    const updateWakeLock = setupWakeLock();
+    const clockTime = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
     for (const select of [pair, document.querySelector("#market-range"), document.querySelector("#market-style")]) {
         rememberSelection(select);
     }
@@ -311,6 +332,22 @@ async function setup() {
         let restoring = false;
         let automaticRequest;
         let timer;
+        let nextCheck;
+        let lastCompleted;
+        let completed = 0;
+        let unavailable = 0;
+        const showAutoStatus = () => {
+            if (!auto.checked) {
+                sessionStatus.textContent = "Auto checks are off.";
+            } else if (document.hidden) {
+                sessionStatus.textContent = "Auto checks paused while the page is hidden.";
+            } else {
+                const next = nextCheck ? `Next scheduled check ${clockTime.format(nextCheck)}.` : "Waiting for the next check.";
+                const last = lastCompleted ? ` Last finished ${clockTime.format(lastCompleted)}.` : "";
+                const errors = unavailable ? ` ${unavailable} with unavailable data.` : "";
+                sessionStatus.textContent = `${next}${last} ${completed} finished.${errors}`;
+            }
+        };
         const refreshPairSummaries = async () => {
             const totals = await Promise.all(products.map((product) => portfolioFor(database, product)));
             totals.forEach(({ portfolio }, i) => {
@@ -330,6 +367,7 @@ async function setup() {
         };
         const run = async (action, automatic = false, { exitRules, order, expectedOrder } = {}) => {
             if (activeRun || restoring) return;
+            let checkUnavailable = false;
             const both = action === "CHECK_ALL" || (automatic && autoScope.value === "all");
             if (action === "CHECK_ALL") action = "CHECK";
             const buySize = action === "BUY" ? parseBuySize(amount.value) : undefined;
@@ -362,6 +400,7 @@ async function setup() {
                 if (both) {
                     const results = await Promise.allSettled(products.map(check));
                     if (controller?.signal.aborted) return;
+                    checkUnavailable = results.some((result) => result.status === "rejected");
                     results.forEach((result, i) => {
                         if (result.status === "fulfilled" && result.value && products[i] === product) {
                             render(product, result.value.portfolio);
@@ -405,23 +444,41 @@ async function setup() {
                     status.textContent = "";
                     return;
                 }
+                checkUnavailable = true;
                 (limitAction ? limitStatus : status).textContent = error instanceof TypeError ? "Check your connection and try again." :
                     error?.message || "The paper portfolio could not be saved.";
             } finally {
                 activeRun = undefined;
-                if (automatic) automaticRequest = undefined;
+                if (automatic) {
+                    automaticRequest = undefined;
+                    if (!controller.signal.aborted) {
+                        completed += 1;
+                        if (checkUnavailable) unavailable += 1;
+                        lastCompleted = Date.now();
+                    }
+                    showAutoStatus();
+                }
                 if (!restoring) setDisabled(false);
                 finish();
             }
         };
         const updateAuto = () => {
             clearInterval(timer);
-            if (!auto.checked || document.hidden) {
+            const running = auto.checked && !document.hidden;
+            updateWakeLock(running);
+            if (!running) {
+                nextCheck = undefined;
                 automaticRequest?.abort();
+                showAutoStatus();
                 return;
             }
-            void run("CHECK", true);
-            timer = setInterval(() => { void run("CHECK", true); }, AUTO_INTERVAL);
+            const tick = () => {
+                nextCheck = Date.now() + AUTO_INTERVAL;
+                showAutoStatus();
+                void run("CHECK", true);
+            };
+            tick();
+            timer = setInterval(tick, AUTO_INTERVAL);
         };
         await run(false);
         setupPortfolioBackup(database, products, () => run(false), async () => {
@@ -445,7 +502,14 @@ async function setup() {
         });
         amount.addEventListener("input", showEstimate);
         sellPortion.addEventListener("change", showEstimate);
-        auto.addEventListener("change", updateAuto);
+        auto.addEventListener("change", () => {
+            if (auto.checked) {
+                completed = 0;
+                unavailable = 0;
+                lastCompleted = undefined;
+            }
+            updateAuto();
+        });
         autoScope.addEventListener("change", updateAuto);
         document.addEventListener("visibilitychange", updateAuto);
         pair.addEventListener("change", async () => {

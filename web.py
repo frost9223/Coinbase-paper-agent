@@ -143,6 +143,12 @@ PAGE = """
       </div>
     </div>
     <p id="auto-help">Checks every 30 seconds while this page is visible. Reloading turns it off.</p>
+    <p id="auto-session-status">Auto checks are off.</p>
+    <label for="auto-keep-awake">
+      <input type="checkbox" id="auto-keep-awake" aria-describedby="wake-status" disabled>
+      Keep screen awake during auto checks
+    </label>
+    <p id="wake-status"></p>
   </div>
   <noscript>Enable JavaScript to use the paper portfolio.</noscript>
   <p id="status" role="status" aria-live="polite"></p>
@@ -392,7 +398,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="9"))
+                                  script=url_for("static", filename="paper.js", v="10"))
 
 
 @app.get("/signal/<product>")
