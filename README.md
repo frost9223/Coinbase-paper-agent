@@ -105,3 +105,5 @@ The closed-position journal combines partial exits into one completed position. 
 The paper dashboard also supports a fast SMA from 2 to 20 candles and a longer slow SMA up to 50 candles, saved separately for BTC-USD and ETH-USD. Its chart and strategy checks use the same saved periods. Changing periods clears the old signal and keeps the last portfolio mark. Legacy portfolios start at 5/20. The terminal agent retains its original 5/20 strategy.
 
 Auto paper checks show the next scheduled check, the last completed check, and feed errors during the current session. On browsers that support screen wake lock, you can opt in to keeping the screen on while auto checks are active and the page is visible.
+
+Use **Window end (UTC)** to pin a backtest to a historical window. A completed run provides a link that reopens the aligned end time and the same strategy, cost, and exit settings. The link reruns the simulation against Coinbase's historical candles and contains no saved portfolio data.

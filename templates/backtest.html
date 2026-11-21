@@ -13,6 +13,9 @@
   label { display: block; margin-bottom: .35rem; }
   select, input, button { font: inherit; padding: .6rem; border-radius: .5rem; }
   input { width: 9rem; }
+  .end-field { max-width: 100%; }
+  #test-end { width: 16rem; max-width: 100%; }
+  .end-field small { display: block; max-width: 16rem; margin-top: .35rem; }
   .compare-option { display: flex; align-items: center; gap: .4rem; }
   .compare-option input { width: auto; }
   .compare-option label { margin: 0; }
@@ -35,7 +38,7 @@
   <a href="/">Paper trading dashboard</a>
   <h1>Historical backtest</h1>
   <p>Replay historical Coinbase candles and compare the moving-average strategy with buying once and holding.</p>
-  <form method="post">
+  <form method="post" action="{{ url_for('.index') }}">
     <div>
       <label for="test-product">Trading pair</label>
       <select id="test-product" name="product">
@@ -59,6 +62,11 @@
           <option value="{{ count }}" {% if window == count %}selected{% endif %}>{{ count }} candles</option>
         {% endfor %}
       </select>
+    </div>
+    <div class="end-field">
+      <label for="test-end">Window end (UTC)</label>
+      <input id="test-end" name="end" type="datetime-local" step="60" value="{{ end }}" aria-describedby="end-note">
+      <small id="end-note">Leave blank for the latest window. Times round down to a completed candle boundary.</small>
     </div>
     <div>
       <label for="test-budget">Buy amount (USD)</label>
@@ -100,6 +108,11 @@
     <h2>{{ product }} results</h2>
     <p>{{ period[0] }} – {{ period[1] }} · {{ result.candles }} of {{ window }} candles available · {{ intervals[interval][0] }} per candle</p>
     <p>{{ strategy[0] }}/{{ strategy[1] }}-candle SMA · {{ "{:f}".format(strategy[2]) }} bps slippage</p>
+    <p>
+      <a id="run-link" href="{{ permalink }}">Open this run link</a>
+      <button id="copy-run" type="button" hidden>Copy run link</button>
+      <span id="copy-run-status" role="status"></span>
+    </p>
     <figure aria-labelledby="equity-heading">
       <h3 id="equity-heading">Equity over time (USD)</h3>
       <ul class="chart-legend" aria-label="Chart series"><li>Strategy</li><li>Buy and hold</li></ul>
@@ -178,6 +191,20 @@
 
       drawEquity();
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(drawEquity).observe(canvas);
+
+      const copyButton = document.getElementById('copy-run');
+      if (navigator.clipboard?.writeText) {
+        copyButton.hidden = false;
+        copyButton.addEventListener('click', async () => {
+          const status = document.getElementById('copy-run-status');
+          try {
+            await navigator.clipboard.writeText(document.getElementById('run-link').href);
+            status.textContent = 'Run link copied.';
+          } catch {
+            status.textContent = 'Open the run link to copy its address.';
+          }
+        });
+      }
     </script>
     <table>
       <thead><tr><th scope="col">Metric</th><th scope="col">Strategy</th><th scope="col">Buy and hold</th></tr></thead>

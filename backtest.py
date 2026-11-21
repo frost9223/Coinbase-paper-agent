@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from io import StringIO
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, render_template, request, url_for
 
 from agent import MINUTE, PRODUCTS, crossover, positive, public
 
@@ -190,25 +190,42 @@ def read_period(raw, name, minimum, maximum):
     raise ValueError(message)
 
 
+def read_window_end(raw, step, now):
+    # Allow the provider one minute to publish a completed candle.
+    latest = (now - MINUTE) // step * step
+    if not raw:
+        return latest
+    try:
+        selected = datetime.strptime(raw, "%Y-%m-%dT%H:%M").replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise ValueError("Enter a valid UTC end date and time.") from exc
+    timestamp = int(selected.timestamp())
+    if timestamp > now:
+        raise ValueError("The UTC end time cannot be in the future.")
+    return min(timestamp // step * step, latest)
+
+
 @backtest.route("/backtest", methods=["GET", "POST"])
 def index():
-    product = request.form.get("product", PRODUCTS[0])
-    window = request.form.get("window", "240")
-    interval = request.form.get("interval", "60")
-    budget_text = request.form.get("budget", str(ORDER_BUDGET))
-    stop_text = request.form.get("stop_loss", "")
-    profit_text = request.form.get("take_profit", "")
-    trailing_text = request.form.get("trailing_stop", "")
-    slippage_text = request.form.get("slippage_bps", "0")
-    fast_text = request.form.get("fast_period", str(DEFAULT_FAST))
-    slow_text = request.form.get("slow_period", str(DEFAULT_SLOW))
-    compare_default = request.form.get("compare_default") == "1"
-    result = error = period = export = None
+    params = request.form if request.method == "POST" else request.args
+    product = params.get("product", PRODUCTS[0])
+    window = params.get("window", "240")
+    interval = params.get("interval", "60")
+    end_text = params.get("end", "")
+    budget_text = params.get("budget", str(ORDER_BUDGET))
+    stop_text = params.get("stop_loss", "")
+    profit_text = params.get("take_profit", "")
+    trailing_text = params.get("trailing_stop", "")
+    slippage_text = params.get("slippage_bps", "0")
+    fast_text = params.get("fast_period", str(DEFAULT_FAST))
+    slow_text = params.get("slow_period", str(DEFAULT_SLOW))
+    compare_default = params.get("compare_default") == "1"
+    result = error = period = export = permalink = None
     comparison = comparison_message = None
     strategy = None
     status = 200
 
-    if request.method == "POST":
+    if request.method == "POST" or request.args.get("run") == "1":
         if product not in PRODUCTS or window not in WINDOWS or interval not in INTERVALS:
             error = "Choose one of the listed pairs, candle intervals, and time windows."
             status = 400
@@ -224,15 +241,16 @@ def index():
                 slow = read_period(slow_text, "slow SMA period", 3, MAX_SLOW)
                 if fast >= slow:
                     raise ValueError("The slow SMA period must be longer than the fast SMA period.")
+                step = int(interval)
+                count = int(window)
+                end = read_window_end(end_text, step, int(time.time()))
+                start = end - count * step
+                if start < 0:
+                    raise ValueError("Choose a later UTC end time for this window.")
             except ValueError as exc:
                 error = str(exc)
                 status = 400
             else:
-                # Leave a completed minute for Coinbase to publish the most recent candle.
-                step = int(interval)
-                end = (int(time.time()) - MINUTE) // step * step
-                count = int(window)
-                start = end - count * step
                 warmup = max(slow, DEFAULT_SLOW) if compare_default else slow
                 try:
                     prices = historical_prices(product, end, count, interval, warmup)
@@ -254,14 +272,22 @@ def index():
                     strategy = (fast, slow, slippage_bps)
                     period = tuple(datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y %H:%M UTC")
                                    for t in (start, end))
+                    aligned_end = datetime.fromtimestamp(end, UTC).strftime("%Y-%m-%dT%H:%M")
+                    if end_text:
+                        end_text = aligned_end
+                    permalink = url_for(".index", run=1, product=product, interval=interval, window=window,
+                                         end=aligned_end, budget=budget, stop_loss=stop_loss,
+                                         take_profit=take_profit, trailing_stop=trailing_stop,
+                                         slippage_bps=slippage_bps, fast_period=fast, slow_period=slow,
+                                         compare_default=1 if compare_default else None)
                     if result["fills"]:
                         export = fills_csv(result["fills"], product, step, fast, slow, slippage_bps)
 
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
-                           window=window, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
+                           window=window, end=end_text, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
                            trailing_stop=trailing_text, compare_default=compare_default, comparison=comparison,
                            comparison_message=comparison_message,
                            slippage=slippage_text, max_slippage=MAX_SLIPPAGE_BPS,
                            fast=fast_text, slow=slow_text, max_fast=MAX_FAST, max_slow=MAX_SLOW, strategy=strategy,
                            intervals=INTERVALS, interval=interval, result=result, error=error, period=period,
-                           export=export), status
+                           export=export, permalink=permalink), status
