@@ -5,6 +5,7 @@ import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
 import { setupWakeLock } from "./wake-lock.js";
+import { setupPriceWatch } from "./price-watch.js";
 import { cancelLimitOrder, checkLimitOrder, editLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
 const BUY_SIZE = 10;
 const STARTING_CASH = 1000;
@@ -594,4 +595,7 @@ async function setup() {
     }
 }
 
-if (typeof document !== "undefined") setup();
+if (typeof document !== "undefined") {
+    setup();
+    setupPriceWatch();
+}

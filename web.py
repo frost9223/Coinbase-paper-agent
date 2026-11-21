@@ -1,5 +1,6 @@
 """On-demand paper trading page for Render."""
 import time
+from functools import lru_cache
 
 from flask import Flask, jsonify, render_template_string, request, url_for
 
@@ -30,6 +31,13 @@ PAGE = """
   canvas:focus-visible { outline: 2px solid #a9d3ff; outline-offset: 3px; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
   h1 { font-size: clamp(1.55rem, 5vw, 2rem); margin: 0; }
+  .jump-nav {
+    position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap;
+    gap: .35rem .8rem; padding: .6rem .1rem; background: #0e1523;
+    border-bottom: 1px solid #30405a;
+  }
+  .jump-nav a { padding: .3rem .15rem; font-size: .9rem; }
+  .panel[id] { scroll-margin-top: 7rem; }
   h2 { font-size: 1.18rem; margin: 0 0 .7rem; }
   a { color: #a9d3ff; }
   p { color: #c5d3e8; }
@@ -42,10 +50,11 @@ PAGE = """
     .dashboard > div > .panel { margin: 0; }
     .portfolio-panel { order: 1; }
     .market-panel { order: 2; }
-    .settings-panel { order: 3; }
-    .history-panel { order: 4; }
-    .backup-panel { order: 6; }
-    .journal-panel { order: 5; }
+    .watch-panel { order: 3; }
+    .settings-panel { order: 4; }
+    .history-panel { order: 5; }
+    .journal-panel { order: 6; }
+    .backup-panel { order: 7; }
     .limit-panel { order: 0; }
   }
   label { display: block; margin-bottom: .35rem; }
@@ -64,6 +73,11 @@ PAGE = """
   .auto { margin-top: 1rem; }
   .auto label[for="auto-check"] { display: inline; }
   .estimate { font-size: .9rem; min-height: 1.35rem; }
+  .watch-panel input[type=number] { width: 8rem; max-width: 100%; }
+  .watch-panel article { min-width: 0; padding: .85rem 0; border-top: 1px solid #30405a; }
+  .watch-panel article h3 { margin: 0; font-size: 1rem; }
+  .watch-panel details summary { cursor: pointer; }
+  .watch-panel > label { margin-top: .65rem; }
   .backup-panel .manual > div { min-width: 0; max-width: 100%; }
   #backup-file { width: 100%; }
   #equity-range { margin-bottom: .75rem; }
@@ -81,8 +95,15 @@ PAGE = """
 <main>
   <header>
     <h1>Coinbase Paper Trading</h1>
-    <a href="{{ backtest_url }}">Historical backtest</a>
   </header>
+  <nav class="jump-nav" aria-label="Dashboard sections">
+    <a href="#trade-panel">Trade</a>
+    <a href="#portfolio-panel">Portfolio</a>
+    <a href="#market-panel">Chart</a>
+    <a href="#watch-panel">Watch</a>
+    <a href="#history-panel">History</a>
+    <a href="{{ backtest_url }}">Historical backtest</a>
+  </nav>
   <p>Each pair starts with $1,000 in simulated cash. This browser saves your balances and trades.</p>
   <section class="pair-summary" aria-label="Saved paper portfolios">
     {% for pair in products %}
@@ -95,7 +116,7 @@ PAGE = """
   </section>
   <div class="dashboard">
   <div>
-  <section class="panel" aria-labelledby="trade-controls">
+  <section id="trade-panel" class="panel" aria-labelledby="trade-controls">
   <h2 id="trade-controls">Paper trading</h2>
   <form id="paper-check">
     <label for="product">Trading pair</label>
@@ -278,7 +299,7 @@ PAGE = """
   </section>
   </div>
   <div>
-  <section class="panel market-panel" aria-labelledby="market-heading">
+  <section id="market-panel" class="panel market-panel" aria-labelledby="market-heading">
     <h2 id="market-heading">Coinbase price and moving averages</h2>
     <label for="market-range">Market chart range</label>
     <select id="market-range">
@@ -309,7 +330,39 @@ PAGE = """
       <span id="market-slow-key" style="--series:#ffc385">20-minute SMA</span>
     </p>
   </section>
-  <section class="panel portfolio-panel" aria-labelledby="portfolio-heading">
+  <section id="watch-panel" class="panel watch-panel" aria-labelledby="watch-heading">
+    <h2 id="watch-heading">Price watch</h2>
+    <p>Watch either market without running paper trades. Quotes use the latest completed candle.</p>
+    <button id="watch-refresh" type="button" class="secondary" disabled>Refresh watched prices</button>
+    <label for="watch-enabled">
+      <input id="watch-enabled" type="checkbox" disabled>
+      Refresh watched prices every minute while visible
+    </label>
+    <p id="watch-status" role="status" aria-live="polite"></p>
+    {% for pair in products %}
+    <article data-watch-pair="{{ pair }}">
+      <h3>{{ pair }}</h3>
+      <p data-watch-price>Waiting for a quote.</p>
+      <details>
+        <summary>Price targets</summary>
+        <div class="manual">
+          <div>
+            <label for="watch-upper-{{ pair }}">At or above (USD)</label>
+            <input id="watch-upper-{{ pair }}" data-watch-upper type="number" min="0.01" step="0.01" inputmode="decimal">
+          </div>
+          <div>
+            <label for="watch-lower-{{ pair }}">At or below (USD)</label>
+            <input id="watch-lower-{{ pair }}" data-watch-lower type="number" min="0.01" step="0.01" inputmode="decimal">
+          </div>
+          <button data-watch-save type="button" class="secondary" disabled>Save targets</button>
+        </div>
+        <p>Blank fields are off. Saving rearms both targets.</p>
+      </details>
+      <p data-watch-alert role="status" aria-live="polite"></p>
+    </article>
+    {% endfor %}
+  </section>
+  <section id="portfolio-panel" class="panel portfolio-panel" aria-labelledby="portfolio-heading">
   <h2 id="portfolio-heading">Paper portfolio</h2>
   <dl>
     <dt>Signal</dt><dd id="signal">—</dd>
@@ -337,7 +390,7 @@ PAGE = """
   <canvas id="equity-chart" role="img" aria-label="Equity over time" aria-describedby="equity-chart-summary"></canvas>
   <p id="equity-chart-summary"></p>
   </section>
-  <section class="panel history-panel" aria-labelledby="history-heading">
+  <section id="history-panel" class="panel history-panel" aria-labelledby="history-heading">
   <h2 id="history-heading">Paper trades</h2>
   <p id="trade-results"></p>
   <p id="trade-costs"></p>
@@ -398,7 +451,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="10"))
+                                  script=url_for("static", filename="paper.js", v="11"))
 
 
 @app.get("/signal/<product>")
@@ -417,21 +470,25 @@ def market_signal(product):
 
 
 
+@lru_cache(maxsize=16)
+def latest_quote(product, end):
+    start = end - MINUTE
+    response = public(f"/{product}/candles", start=start - MINUTE, end=end,
+                      granularity="ONE_MINUTE", limit=3)
+    for row in response["candles"]:
+        if int(row["start"]) == start:
+            return positive(row["close"])
+    raise ValueError("The latest completed candle has not been published")
+
+
 @app.get("/quote/<product>")
 def paper_quote(product):
     if product not in PRODUCTS:
         return jsonify(error="Choose a listed trading pair."), 400
 
     end = int(time.time()) // MINUTE * MINUTE
-    start = end - MINUTE
     try:
-        response = public(f"/{product}/candles", start=start - MINUTE, end=end,
-                          granularity="ONE_MINUTE", limit=3)
-        close = next((row["close"] for row in response["candles"]
-                      if int(row["start"]) == start), None)
-        price = positive(close) if close is not None else None
+        price = latest_quote(product, end)
     except (OSError, ValueError, KeyError, TypeError):
-        price = None
-    if price is None:
         return jsonify(error="The latest completed Coinbase candle is unavailable. Try again shortly."), 503
     return jsonify(end=end, price=str(price), side="HOLD"), 200, {"Cache-Control": "no-store"}

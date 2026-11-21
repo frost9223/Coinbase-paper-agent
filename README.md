@@ -107,3 +107,5 @@ The paper dashboard also supports a fast SMA from 2 to 20 candles and a longer s
 Auto paper checks show the next scheduled check, the last completed check, and feed errors during the current session. On browsers that support screen wake lock, you can opt in to keeping the screen on while auto checks are active and the page is visible.
 
 Use **Window end (UTC)** to pin a backtest to a historical window. A completed run provides a link that reopens the aligned end time and the same strategy, cost, and exit settings. The link reruns the simulation against Coinbase's historical candles and contains no saved portfolio data.
+
+**Price watch** uses public Coinbase closing prices separately from paper checks. Refresh both pairs once or opt in to a one-minute refresh while the page is visible. In-page price targets are optional and fire once per saved level. Targets are stored in the browser separately from paper trading backups. Saving replaces and rearms them.
