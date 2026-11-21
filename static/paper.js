@@ -96,7 +96,15 @@ function sameLimitOrder(a, b) {
         a.sellPercent === b.sellPercent && a.expiresAt === b.expiresAt;
 }
 
-function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder } = {}) {
+function strategyPeriods(portfolio) {
+    return { fast: portfolio?.exitRules?.fastPeriod ?? 5, slow: portfolio?.exitRules?.slowPeriod ?? 20 };
+}
+
+function samePeriods(a, b) {
+    return a.fast === b.fast && a.slow === b.slow;
+}
+
+function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder, requestedPeriods } = {}) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction("portfolios", candle || exitRules || order || action === "CANCEL" ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
@@ -114,7 +122,14 @@ function portfolioFor(database, product, { candle, action, buySize, sellPercent,
                     result.message = "The pending order changed. Review it before trying again.";
                 }
             } else if (exitRules) {
-                result = { portfolio: { ...portfolio, exitRules }, message: "Paper strategy settings saved." };
+                let configured = { ...portfolio, exitRules };
+                if (!samePeriods(strategyPeriods(portfolio), strategyPeriods(configured))) {
+                    const mark = portfolio.mark ?? portfolio.last;
+                    configured = { ...configured, last: null, ...(mark ? { mark } : {}) };
+                }
+                result = { portfolio: configured, message: "Paper strategy settings saved." };
+            } else if (requestedPeriods && !samePeriods(requestedPeriods, strategyPeriods(portfolio))) {
+                result.message = "Strategy settings changed in another tab. Run another paper check.";
             } else if (candle) {
                 if (action === "CHECK") {
                     const updated = applySignal(portfolio, candle);
@@ -157,10 +172,12 @@ function parseBuySize(value) {
     return undefined;
 }
 
-async function fetchCandle(product, action, signal) {
+async function fetchCandle(product, action, signal, periods) {
     const route = action === "CHECK" ? "signal" : "quote";
     const path = encodeURIComponent(product);
-    let response = await fetch(`/${route}/${path}`, { signal });
+    const query = periods && !samePeriods(periods, strategyPeriods()) ?
+        `?fast=${periods.fast}&slow=${periods.slow}` : "";
+    let response = await fetch(`/${route}/${path}${query}`, { signal });
     const priceOnly = action === "CHECK" && response.status === 503;
     if (priceOnly) response = await fetch(`/quote/${path}`, { signal });
     const data = await response.json();
@@ -333,9 +350,14 @@ async function setup() {
             if (!limitAction) status.textContent = marketAction ? "Checking Coinbase…" : "";
             try {
                 const check = async (target) => {
-                    const candle = marketAction ? await fetchCandle(target, action, controller?.signal) : undefined;
+                    const requestedPeriods = action === "CHECK" ?
+                        strategyPeriods((await portfolioFor(database, target)).portfolio) : undefined;
+                    const candle = marketAction ?
+                        await fetchCandle(target, action, controller?.signal, requestedPeriods) : undefined;
                     if (controller?.signal.aborted) return;
-                    return portfolioFor(database, target, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder });
+                    return portfolioFor(database, target, {
+                        candle, action, buySize, sellPercent, exitRules, order, expectedOrder, requestedPeriods
+                    });
                 };
                 if (both) {
                     const results = await Promise.allSettled(products.map(check));
@@ -347,7 +369,7 @@ async function setup() {
                     });
                     status.textContent = results.map((result, i) => `${products[i]} · ${result.status === "fulfilled" ?
                         result.value?.message ?? "checked" : "check unavailable"}`).join("  |  ");
-                    void refreshMarket(product);
+                    void refreshMarket(product, strategyPeriods(displayedPortfolio));
                     await refreshPairSummaries();
                     return;
                 }
@@ -355,6 +377,9 @@ async function setup() {
                 const result = await check(product);
                 if (!result || controller?.signal.aborted) return;
                 if (rulesForm && !action) {
+                    const { fast, slow } = strategyPeriods(result.portfolio);
+                    rulesForm.elements.fastPeriod.value = fast;
+                    rulesForm.elements.slowPeriod.value = slow;
                     rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
                     rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
                     rulesForm.elements.trailingStop.value = result.portfolio.exitRules?.trailingStop ?? "";
@@ -367,7 +392,7 @@ async function setup() {
                     limitStatus.textContent = "";
                 }
                 render(product, result.portfolio);
-                if (marketAction || !action) void refreshMarket(product);
+                if (marketAction || !action || exitRules) void refreshMarket(product, strategyPeriods(result.portfolio));
                 if (limitAction) {
                     limitStatus.textContent = result.message ?? "";
                 } else {
@@ -415,7 +440,7 @@ async function setup() {
         auto.disabled = autoScope.disabled = refreshChart.disabled = false;
         refreshChart.addEventListener("click", async () => {
             refreshChart.disabled = true;
-            try { await refreshMarket(pair.value, { force: true }); }
+            try { await refreshMarket(pair.value, { ...strategyPeriods(displayedPortfolio), force: true }); }
             finally { refreshChart.disabled = false; }
         });
         amount.addEventListener("input", showEstimate);
@@ -477,9 +502,16 @@ async function setup() {
             event.preventDefault();
             const {
                 stopLoss, takeProfit, trailingStop, strategyBuySize, strategyEnabled,
-                cooldownMinutes, maxLossPercent
+                cooldownMinutes, maxLossPercent, fastPeriod, slowPeriod
             } = rulesForm.elements;
+            if (fastPeriod.valueAsNumber >= slowPeriod.valueAsNumber) {
+                status.textContent = "The slow SMA period must be longer than the fast SMA period.";
+                slowPeriod.focus();
+                return;
+            }
             run("SAVE", false, { exitRules: {
+                fastPeriod: fastPeriod.valueAsNumber,
+                slowPeriod: slowPeriod.valueAsNumber,
                 stopLoss: stopLoss.value === "" ? null : stopLoss.valueAsNumber,
                 takeProfit: takeProfit.value === "" ? null : takeProfit.valueAsNumber,
                 trailingStop: trailingStop.value === "" ? null : trailingStop.valueAsNumber,

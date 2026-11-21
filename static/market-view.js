@@ -4,6 +4,9 @@ const SERIES = [
     { key: "slow", color: "#ffc385" },
 ];
 const MINUTE_MS = 60_000;
+const DEFAULT_FAST = 5;
+const DEFAULT_SLOW = 20;
+const smaLabel = (period) => `${period}-minute SMA`;
 const MINUTE_SECONDS = MINUTE_MS / 1000;
 const priceFormatter = new Intl.NumberFormat(undefined, {
     style: "currency", currency: "USD", maximumFractionDigits: 2,
@@ -163,6 +166,8 @@ export function setupMarketView() {
     const volumeSummary = document.querySelector("#market-volume");
     const health = document.querySelector("#market-health");
     const style = document.querySelector("#market-style");
+    const fastLegend = document.querySelector("#market-fast-key");
+    const slowLegend = document.querySelector("#market-slow-key");
     if (!canvas || !summary || !details) return async () => {};
 
     const inspectHint = "Tap a candle or focus the chart and use the arrow keys.";
@@ -187,16 +192,18 @@ export function setupMarketView() {
             " Missing candles leave gaps in the chart." : "";
         return `${parts.join(" · ")}.${gaps}`;
     };
-    const describe = ({ close, fast, slow, end, volume, open, high, low }) => {
+    const describe = (snapshot, { close, fast, slow, end, volume, open, high, low }) => {
         const prices = style?.value === "candles" && open != null ?
             ` · Open ${format(open)} · High ${format(high)} · Low ${format(low)}` : "";
         const volumeText = volume == null ? "" :
             ` · Volume ${volumeFormatter.format(volume)} ${productInView.split("-")[0]}`;
         return `Close at ${timeFormatter.format(end * 1000)}: ${format(close)}${prices} · ` +
-            `5-minute SMA ${format(fast)} · 20-minute SMA ${format(slow)}${volumeText}`;
+            `${smaLabel(snapshot.fast_period ?? DEFAULT_FAST)} ${format(fast)} · ` +
+            `${smaLabel(snapshot.slow_period ?? DEFAULT_SLOW)} ${format(slow)}${volumeText}`;
     };
     let productInView;
     let rangeInView;
+    let periodsInView;
     let shown;
     let selected;
     let plot;
@@ -206,12 +213,12 @@ export function setupMarketView() {
         if (shown) {
             plot = drawMarket(canvas, shown, selected, averages?.checked ?? true, style?.value === "candles");
             const latest = shown.series.findLast((row) => row.close !== null);
-            const description = describe(latest);
+            const description = describe(shown, latest);
             if (details.textContent !== description) details.textContent = description;
         }
         if (inspect) {
             const message = shown && selected !== undefined ?
-                describe(shown.series[selected]) : inspectHint;
+                describe(shown, shown.series[selected]) : inspectHint;
             if (inspect.textContent !== message) inspect.textContent = message;
         }
     };
@@ -269,13 +276,18 @@ export function setupMarketView() {
         });
     }
 
-    const refresh = async (product, { force = false } = {}) => {
+    const refresh = async (product, { force = false, fast, slow } = {}) => {
         const requestRevision = ++revision;
         const minutes = range?.value || "60";
-        const key = `${product}:${minutes}`;
-        if (productInView !== product || rangeInView !== minutes) {
+        const prior = product === productInView ? periodsInView : undefined;
+        const fastPeriod = fast ?? prior?.fast ?? DEFAULT_FAST;
+        const slowPeriod = slow ?? prior?.slow ?? DEFAULT_SLOW;
+        const key = `${product}:${minutes}:${fastPeriod}:${slowPeriod}`;
+        if (productInView !== product || rangeInView !== minutes ||
+            prior?.fast !== fastPeriod || prior?.slow !== slowPeriod) {
             productInView = product;
             rangeInView = minutes;
+            periodsInView = { fast: fastPeriod, slow: slowPeriod };
             shown = selected = plot = undefined;
             canvas.hidden = true;
             summary.textContent = "Loading Coinbase candles…";
@@ -283,14 +295,24 @@ export function setupMarketView() {
             if (stats) stats.textContent = "";
             if (volumeSummary) volumeSummary.textContent = "";
             if (health) health.textContent = "Waiting for Coinbase candle data.";
+            if (fastLegend) fastLegend.textContent = smaLabel(fastPeriod);
+            if (slowLegend) slowLegend.textContent = smaLabel(slowPeriod);
             if (inspect) inspect.textContent = inspectHint;
         }
 
         try {
             const minute = Math.floor(Date.now() / MINUTE_MS);
+            for (const [cachedKey, entry] of cache) {
+                if (entry.minute !== minute) cache.delete(cachedKey);
+            }
             let entry = cache.get(key);
             if (force || entry?.minute !== minute) {
-                const url = `/market/${encodeURIComponent(product)}?minutes=${encodeURIComponent(minutes)}`;
+                const query = new URLSearchParams({ minutes });
+                if (fastPeriod !== DEFAULT_FAST || slowPeriod !== DEFAULT_SLOW) {
+                    query.set("fast", fastPeriod);
+                    query.set("slow", slowPeriod);
+                }
+                const url = `/market/${encodeURIComponent(product)}?${query}`;
                 const promise = fetch(url, { cache: "no-store" }).then((response) => {
                     if (!response.ok) throw new Error("Market data unavailable");
                     return response.json();
@@ -311,11 +333,16 @@ export function setupMarketView() {
             }
             shown = snapshot;
             canvas.hidden = false;
-            const reason = snapshot.side === "BUY" ? "5-minute SMA crossed above the 20-minute SMA." :
-                snapshot.side === "SELL" ? "5-minute SMA crossed below the 20-minute SMA." :
-                    `No crossover. The 5-minute SMA is ${snapshot.relationship} the 20-minute SMA.`;
+            const fastLabel = smaLabel(snapshot.fast_period ?? DEFAULT_FAST);
+            const effectiveSlow = snapshot.slow_period ?? DEFAULT_SLOW;
+            const slowLabel = smaLabel(effectiveSlow);
+            if (fastLegend) fastLegend.textContent = fastLabel;
+            if (slowLegend) slowLegend.textContent = slowLabel;
+            const reason = snapshot.side === "BUY" ? `${fastLabel} crossed above the ${slowLabel}.` :
+                snapshot.side === "SELL" ? `${fastLabel} crossed below the ${slowLabel}.` :
+                    `No crossover. The ${fastLabel} is ${snapshot.relationship} the ${slowLabel}.`;
             summary.textContent = snapshot.side ? `${snapshot.side} · ${reason}` :
-                "Signal unavailable. A crossover requires 21 consecutive completed candles.";
+                `Signal unavailable. A crossover requires ${effectiveSlow + 1} consecutive completed candles.`;
             if (stats && snapshot.stats) {
                 const { high, low, change, available, expected } = snapshot.stats;
                 let coverage = "";

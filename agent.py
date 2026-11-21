@@ -7,12 +7,17 @@ import sys
 import time
 import uuid
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
+from math import gcd
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API = "https://api.coinbase.com/api/v3/brokerage"
 PRODUCTS = ("BTC-USD", "ETH-USD")
 MINUTE = 60
+DEFAULT_FAST = 5
+DEFAULT_SLOW = 20
+MAX_FAST = 20
+MAX_SLOW = 50
 UNRESOLVED = "status IN ('submitting', 'unknown') OR (status='accepted' AND order_id IS NULL)"
 
 
@@ -34,22 +39,46 @@ def public(path, **params):
         return json.load(response)
 
 
-def signal(product):
+def _parse_period(raw, default, minimum, maximum, name):
+    if raw is None:
+        return default
+    message = f"Enter a whole number from {minimum} to {maximum} for the {name} SMA period."
+    try:
+        period = Decimal(raw)
+    except InvalidOperation as error:
+        raise ValueError(message) from error
+    if period.is_finite() and minimum <= period <= maximum and period == period.to_integral_value():
+        return int(period)
+    raise ValueError(message)
+
+
+def parse_strategy_periods(fast_raw, slow_raw):
+    """Validate optional SMA periods, using each default when its value is absent."""
+    fast = _parse_period(fast_raw, DEFAULT_FAST, 2, MAX_FAST, "fast")
+    slow = _parse_period(slow_raw, DEFAULT_SLOW, 3, MAX_SLOW, "slow")
+    if fast >= slow:
+        raise ValueError("The slow SMA period must be longer than the fast SMA period.")
+    return fast, slow
+
+
+def signal(product, fast=DEFAULT_FAST, slow=DEFAULT_SLOW):
     end = int(time.time()) // MINUTE * MINUTE
-    response = public(f"/{product}/candles", start=end - 23 * MINUTE, end=end,
-                      granularity="ONE_MINUTE", limit=24)
+    response = public(f"/{product}/candles", start=end - (slow + 3) * MINUTE, end=end,
+                      granularity="ONE_MINUTE", limit=slow + 4)
     closes = {int(row["start"]): positive(row["close"]) for row in response["candles"]}
-    starts = range(end - 21 * MINUTE, end, MINUTE)
+    starts = range(end - (slow + 1) * MINUTE, end, MINUTE)
     if any(start not in closes for start in starts):
-        raise ValueError("Coinbase has not published all 21 completed candles yet")
+        raise ValueError(f"Coinbase has not published all {slow + 1} completed candles yet")
     prices = [closes[start] for start in starts]
-    return end, prices[-1], crossover(prices)
+    return end, prices[-1], crossover(prices, fast, slow)
 
 
-def crossover(prices):
-    """Evaluate the 5/20-period crossover from 21 chronological candle closes."""
-    previous = sum(prices[-6:-1]) * 4 - sum(prices[:-1])
-    current = sum(prices[-5:]) * 4 - sum(prices[-20:])
+def crossover(prices, fast=DEFAULT_FAST, slow=DEFAULT_SLOW):
+    """Evaluate an SMA crossover from the latest slow + 1 chronological closes."""
+    divisor = gcd(fast, slow)
+    fast_weight, slow_weight = slow // divisor, fast // divisor
+    previous = sum(prices[-fast - 1:-1]) * fast_weight - sum(prices[-slow - 1:-1]) * slow_weight
+    current = sum(prices[-fast:]) * fast_weight - sum(prices[-slow:]) * slow_weight
     if previous <= 0 < current:
         return "BUY"
     if previous >= 0 > current:

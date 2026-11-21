@@ -1,9 +1,9 @@
 """On-demand paper trading page for Render."""
 import time
 
-from flask import Flask, jsonify, render_template_string, url_for
+from flask import Flask, jsonify, render_template_string, request, url_for
 
-from agent import MINUTE, PRODUCTS, positive, public, signal
+from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, signal
 from backtest import backtest
 from market import market
 
@@ -207,6 +207,17 @@ PAGE = """
       <legend>Paper strategy settings</legend>
       <div class="manual">
         <div>
+          <label for="strategy-fast-period">Fast SMA (candles)</label>
+          <input id="strategy-fast-period" name="fastPeriod" type="number" min="2" max="20" step="1" value="5" inputmode="numeric" required>
+        </div>
+        <div>
+          <label for="strategy-slow-period">Slow SMA (candles)</label>
+          <input id="strategy-slow-period" name="slowPeriod" type="number" min="3" max="50" step="1" value="20" inputmode="numeric" required>
+        </div>
+      </div>
+      <p>Signals and the market chart use these moving averages on one-minute closes.</p>
+      <div class="manual">
+        <div>
           <label for="strategy-buy-size">Strategy buy amount (USD)</label>
           <input id="strategy-buy-size" name="strategyBuySize" type="number" min="0.01" step="0.01" value="10.00" inputmode="decimal" required>
         </div>
@@ -288,8 +299,8 @@ PAGE = """
     <p id="market-inspect" aria-live="polite"></p>
     <p class="chart-key">
       <span style="--series:#eff5ff">Close</span>
-      <span style="--series:#78e5bd">5-minute SMA</span>
-      <span style="--series:#ffc385">20-minute SMA</span>
+      <span id="market-fast-key" style="--series:#78e5bd">5-minute SMA</span>
+      <span id="market-slow-key" style="--series:#ffc385">20-minute SMA</span>
     </p>
   </section>
   <section class="panel portfolio-panel" aria-labelledby="portfolio-heading">
@@ -381,7 +392,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="8"))
+                                  script=url_for("static", filename="paper.js", v="9"))
 
 
 @app.get("/signal/<product>")
@@ -389,7 +400,11 @@ def market_signal(product):
     if product not in PRODUCTS:
         return jsonify(error="Choose a listed trading pair."), 400
     try:
-        end, price, side = signal(product)
+        fast, slow = parse_strategy_periods(request.args.get("fast"), request.args.get("slow"))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    try:
+        end, price, side = signal(product, fast, slow)
     except (OSError, ValueError, KeyError):
         return jsonify(error="Coinbase market data is temporarily unavailable. Try again shortly."), 503
     return jsonify(end=end, price=str(price), side=side), 200, {"Cache-Control": "no-store"}

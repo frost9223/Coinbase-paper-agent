@@ -32,16 +32,25 @@ function ruleAmount(value, max = Infinity) {
     return value === null || (finite(value, 0.01) && value <= max);
 }
 
+function validCrossoverPeriods(value) {
+    if (!Object.hasOwn(value, "fastPeriod") && !Object.hasOwn(value, "slowPeriod")) return true;
+
+    const { fastPeriod, slowPeriod } = value;
+    return Number.isInteger(fastPeriod) && fastPeriod >= 2 && fastPeriod <= 20 &&
+        Number.isInteger(slowPeriod) && slowPeriod > fastPeriod && slowPeriod <= 50;
+}
+
 function validExitRules(value) {
     return record(value, ["stopLoss", "takeProfit", "strategyBuySize", "trailingStop", "strategyEnabled",
-        "cooldownMinutes", "maxLossPercent"]) &&
+        "cooldownMinutes", "maxLossPercent", "fastPeriod", "slowPeriod"]) &&
         ruleAmount(value.stopLoss, 99.99) && ruleAmount(value.takeProfit) &&
         (!Object.hasOwn(value, "strategyBuySize") || finite(value.strategyBuySize, 0.01)) &&
         (!Object.hasOwn(value, "trailingStop") || ruleAmount(value.trailingStop, 99.99)) &&
         (!Object.hasOwn(value, "strategyEnabled") || typeof value.strategyEnabled === "boolean") &&
         (!Object.hasOwn(value, "cooldownMinutes") || value.cooldownMinutes === null ||
             (Number.isInteger(value.cooldownMinutes) && value.cooldownMinutes >= 1 && value.cooldownMinutes <= 1440)) &&
-        (!Object.hasOwn(value, "maxLossPercent") || ruleAmount(value.maxLossPercent, 99.99));
+        (!Object.hasOwn(value, "maxLossPercent") || ruleAmount(value.maxLossPercent, 99.99)) &&
+        validCrossoverPeriods(value);
 }
 
 function closeEnough(a, b) {

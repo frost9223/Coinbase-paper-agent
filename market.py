@@ -5,13 +5,13 @@ from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, jsonify, request
 
-from agent import MINUTE, PRODUCTS, crossover, positive, public
+from agent import (
+    DEFAULT_FAST, DEFAULT_SLOW, MINUTE, PRODUCTS, crossover, parse_strategy_periods, positive, public,
+)
 
 market = Blueprint("market", __name__)
 DISPLAY_MINUTES = 60
 LOOKBACKS = {"30": 30, "60": 60, "180": 180}
-SLOW_WINDOW = 20
-FAST_WINDOW = 5
 
 
 def candle_volume(row):
@@ -43,27 +43,27 @@ def candle_prices(row, close):
     return opening, high, low
 
 
-def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
+def describe_candles(candles, end, minutes=DISPLAY_MINUTES, fast=DEFAULT_FAST, slow=DEFAULT_SLOW):
     """Keep visible gaps and require the same contiguous recent window as the agent."""
     rows_by_start = {
         int(candle["start"]): candle for candle in candles
         if int(candle["start"]) < end
     }
-    starts = range(end - (minutes + SLOW_WINDOW - 1) * MINUTE, end, MINUTE)
+    starts = range(end - (minutes + slow - 1) * MINUTE, end, MINUTE)
     rows = [rows_by_start.get(start) for start in starts]
     prices = [positive(row["close"]) if row is not None else None for row in rows]
-    if all(close is None for close in prices[SLOW_WINDOW - 1:]):
+    if all(close is None for close in prices[slow - 1:]):
         raise ValueError("No chart candles received")
 
     series = []
     volumes = []
     highs = []
     lows = []
-    for i in range(SLOW_WINDOW - 1, len(prices)):
-        fast_window = prices[i - FAST_WINDOW + 1:i + 1]
-        slow_window = prices[i - SLOW_WINDOW + 1:i + 1]
-        fast = sum(fast_window) / FAST_WINDOW if None not in fast_window else None
-        slow = sum(slow_window) / SLOW_WINDOW if None not in slow_window else None
+    for i in range(slow - 1, len(prices)):
+        fast_window = prices[i - fast + 1:i + 1]
+        slow_window = prices[i - slow + 1:i + 1]
+        fast_average = sum(fast_window) / fast if None not in fast_window else None
+        slow_average = sum(slow_window) / slow if None not in slow_window else None
         opening, high, low = candle_prices(rows[i], prices[i])
         if high is not None:
             highs.append(high)
@@ -77,16 +77,16 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
             "open": str(opening) if opening is not None else None,
             "high": str(high) if high is not None else None,
             "low": str(low) if low is not None else None,
-            "fast": str(fast) if fast is not None else None,
-            "slow": str(slow) if slow is not None else None,
+            "fast": str(fast_average) if fast_average is not None else None,
+            "slow": str(slow_average) if slow_average is not None else None,
             "volume": str(volume) if volume is not None else None,
         })
 
     side = relationship = None
-    signal_window = prices[-(SLOW_WINDOW + 1):]
+    signal_window = prices[-(slow + 1):]
     if None not in signal_window:
-        side = crossover(signal_window)
-        difference = sum(signal_window[-FAST_WINDOW:]) * 4 - sum(signal_window[-SLOW_WINDOW:])
+        side = crossover(signal_window, fast, slow)
+        difference = sum(signal_window[-fast:]) * slow - sum(signal_window[-slow:]) * fast
         relationship = "above" if difference > 0 else "below" if difference < 0 else "equal to"
     available = [row for row in rows[-minutes:] if row is not None]
     close_start = positive(available[0]["close"])
@@ -106,6 +106,8 @@ def describe_candles(candles, end, minutes=DISPLAY_MINUTES):
         "latest_close_end": int(available[-1]["start"]) + MINUTE,
         "side": side,
         "relationship": relationship,
+        "fast_period": fast,
+        "slow_period": slow,
         "series": series,
         "stats": stats,
     }
@@ -120,12 +122,17 @@ def market_snapshot(product):
     if minutes is None:
         return jsonify(error="Choose a 30-, 60-, or 180-minute range."), 400
 
+    try:
+        fast, slow = parse_strategy_periods(request.args.get("fast"), request.args.get("slow"))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+
     end = int(time.time()) // MINUTE * MINUTE
-    length = minutes + SLOW_WINDOW
+    length = minutes + slow
     try:
         response = public(f"/{product}/candles", start=end - length * MINUTE, end=end,
                           granularity="ONE_MINUTE", limit=length + 1)
-        snapshot = describe_candles(response["candles"], end, minutes)
+        snapshot = describe_candles(response["candles"], end, minutes, fast, slow)
     except (OSError, ValueError, KeyError, TypeError):
         return jsonify(error="Coinbase chart data is temporarily unavailable."), 503
     return jsonify(snapshot), 200, {"Cache-Control": "no-store"}
