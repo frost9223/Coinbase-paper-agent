@@ -72,23 +72,41 @@ function quoteCell(value) {
     return '"' + safeText.replaceAll('"', '""') + '"';
 }
 
+function csvOutput(header, rows) {
+    return [header, ...rows.map((row) => row.map(quoteCell).join(","))].join("\r\n") + "\r\n";
+}
+
 export function tradesCsv(product, trades) {
     const header = "Pair,Candle close (UTC),Side,Source,Price (USD),Units,Gross notional (USD),Simulated fee (USD),Net cash change (USD)";
     const rows = trades.map((trade) => {
         const { gross, fee, cashChange } = fillEconomics(trade);
         return [product, new Date(trade.end * 1000).toISOString(), trade.side,
-            trade.source ?? "Strategy", trade.price, trade.units, gross, fee, cashChange]
-            .map(quoteCell).join(",");
+            trade.source ?? "Strategy", trade.price, trade.units, gross, fee, cashChange];
     });
-    return [header, ...rows].join("\r\n") + "\r\n";
+    return csvOutput(header, rows);
 }
 
-function downloadTrades(product, trades) {
-    const file = new Blob([tradesCsv(product, trades)], { type: "text/csv;charset=utf-8" });
+export function roundTripsCsv(product, roundTrips) {
+    const header = "Pair,Entry candle close (UTC),Exit candle close (UTC),Hold duration (seconds),Net realized P/L after simulated fees (USD),Entry source,Final exit source";
+    return csvOutput(header, roundTrips.map(({ entry, exit, net }) => [
+        product, new Date(entry.end * 1000).toISOString(), new Date(exit.end * 1000).toISOString(),
+        exit.end - entry.end, net, entry.source ?? "Strategy", exit.source ?? "Strategy"
+    ]));
+}
+
+export function equityCsv(product, history) {
+    const header = "Pair,Candle close (UTC),Simulated equity (USD)";
+    return csvOutput(header, history.map(({ end, equity }) => [
+        product, new Date(end * 1000).toISOString(), equity
+    ]));
+}
+
+function downloadCsv(filename, contents) {
+    const file = new Blob([contents], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `paper-trades-${product}.csv`;
+    link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
@@ -232,6 +250,8 @@ export function setupPortfolioView() {
     const roundTripList = document.querySelector("#round-trips");
     const roundTripEmpty = document.querySelector("#round-trips-empty");
     const exportButton = document.querySelector("#export-trades");
+    const exportRoundTrips = document.querySelector("#export-round-trips");
+    const exportEquity = document.querySelector("#export-equity");
     const empty = document.querySelector("#empty-history");
     const list = document.querySelector("#history");
     if (!chart || !summary || !filter || !exportButton || !empty || !list) return () => {};
@@ -241,6 +261,7 @@ export function setupPortfolioView() {
     let product;
     let tradeLimit = TRADE_PAGE_SIZE;
     let current = { trades: [], equityHistory: [] };
+    let closedPositions = [];
     const renderChart = () => {
         const history = historyInRange(current.equityHistory ?? [], range?.value);
         drawEquity(chart, history, summary);
@@ -285,7 +306,17 @@ export function setupPortfolioView() {
         renderTrades();
     });
     range?.addEventListener("change", renderChart);
-    exportButton.addEventListener("click", () => downloadTrades(product, current.trades));
+    exportButton.addEventListener("click", () => {
+        downloadCsv(`paper-trades-${product}.csv`, tradesCsv(product, current.trades));
+    });
+    if (exportRoundTrips) exportRoundTrips.disabled = true;
+    if (exportEquity) exportEquity.disabled = true;
+    exportRoundTrips?.addEventListener("click", () => {
+        downloadCsv(`paper-round-trips-${product}.csv`, roundTripsCsv(product, closedPositions));
+    });
+    exportEquity?.addEventListener("click", () => {
+        downloadCsv(`paper-equity-${product}.csv`, equityCsv(product, current.equityHistory));
+    });
     new ResizeObserver(renderChart).observe(chart);
 
     return (selectedProduct, portfolio) => {
@@ -298,6 +329,9 @@ export function setupPortfolioView() {
         renderChart();
         renderTrades();
         const { volume, fees, closed, wins, net, roundTrips } = tradeAnalytics(portfolio.trades);
+        closedPositions = roundTrips;
+        if (exportRoundTrips) exportRoundTrips.disabled = closed === 0;
+        if (exportEquity) exportEquity.disabled = !portfolio.equityHistory?.length;
         if (results) {
             const winRate = closed ? PERCENT.format(wins / closed) : "—";
             const rounds = closed === 1 ? "position closed" : "positions closed";

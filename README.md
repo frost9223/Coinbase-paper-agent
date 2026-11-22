@@ -109,3 +109,7 @@ Auto paper checks show the next scheduled check, the last completed check, and f
 Use **Window end (UTC)** to pin a backtest to a historical window. A completed run provides a link that reopens the aligned end time and the same strategy, cost, and exit settings. The link reruns the simulation against Coinbase's historical candles and contains no saved portfolio data.
 
 **Price watch** uses public Coinbase closing prices separately from paper checks. Refresh both pairs once or opt in to a one-minute refresh while the page is visible. In-page price targets are optional and fire once per saved level. Targets are stored in the browser separately from paper trading backups. Saving replaces and rearms them.
+
+From **Paper strategy settings**, open **Backtest saved settings** to prefill a historical replay without starting it. Supported settings include the paper buy amount, both SMA periods, exit rules, entry cooldown, and maximum strategy loss. Historical results depend on the selected candle interval and simulate fills at the next available open. Load the other pair’s settings to preview them in the form, then save to apply them to the selected pair.
+
+**Download equity CSV** exports all retained equity points for the selected pair. **Download closed positions CSV** includes all fully closed positions with partial exits combined.

@@ -101,6 +101,7 @@ PAGE = """
     <a href="#portfolio-panel">Portfolio</a>
     <a href="#market-panel">Chart</a>
     <a href="#watch-panel">Watch</a>
+    <a href="#settings-panel">Settings</a>
     <a href="#history-panel">History</a>
     <a href="{{ backtest_url }}">Historical backtest</a>
   </nav>
@@ -228,7 +229,7 @@ PAGE = """
     </details>
     <p id="limit-status" role="status" aria-live="polite"></p>
   </section>
-  <section class="panel settings-panel">
+  <section id="settings-panel" class="panel settings-panel">
   <form id="exit-rules" class="exit-rules">
     <fieldset disabled>
       <legend>Paper strategy settings</legend>
@@ -280,9 +281,15 @@ PAGE = """
         </div>
       </div>
       <p>These optional limits block new crossover buys after a sale or when flat cash reaches your loss limit from the starting $1,000.</p>
-      <button type="submit">Save strategy settings</button>
+      <div class="manual">
+        <button type="submit">Save strategy settings</button>
+        <button id="load-other-settings" type="button" class="secondary">Load other pair’s settings</button>
+      </div>
+      <p id="settings-status" role="status" aria-live="polite"></p>
     </fieldset>
   </form>
+  <p><a id="backtest-settings-link" href="{{ backtest_url }}">Backtest saved settings</a></p>
+  <p id="backtest-settings-note" hidden>Backtests start with $1,000. Adjust a larger buy amount in the backtest before running it.</p>
   </section>
   <section class="panel backup-panel" aria-labelledby="backup-heading">
     <h2 id="backup-heading">Portfolio backup</h2>
@@ -389,6 +396,7 @@ PAGE = """
   <p id="equity-drawdown"></p>
   <canvas id="equity-chart" role="img" aria-label="Equity over time" aria-describedby="equity-chart-summary"></canvas>
   <p id="equity-chart-summary"></p>
+  <button id="export-equity" type="button" class="secondary" disabled>Download equity CSV</button>
   </section>
   <section id="history-panel" class="panel history-panel" aria-labelledby="history-heading">
   <h2 id="history-heading">Paper trades</h2>
@@ -434,6 +442,7 @@ PAGE = """
     <h2 id="journal-heading">Closed-position journal</h2>
     <p id="round-trips-empty">Fully closed paper positions will appear here.</p>
     <ol id="round-trips" aria-label="Recent closed positions"></ol>
+    <button id="export-round-trips" type="button" class="secondary" disabled>Download closed positions CSV</button>
   </section>
   </div>
   </div>
@@ -451,7 +460,7 @@ def health():
 def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="11"))
+                                  script=url_for("static", filename="paper.js", v="12"))
 
 
 @app.get("/signal/<product>")

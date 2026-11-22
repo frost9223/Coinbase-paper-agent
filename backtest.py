@@ -28,6 +28,7 @@ ORDER_BUDGET = Decimal("10")
 FEE = Decimal("0.006")
 CENT = Decimal("0.01")
 MAX_SLIPPAGE_BPS = Decimal("500")
+MAX_COOLDOWN_MINUTES = 1440
 
 
 @lru_cache(maxsize=12)
@@ -59,7 +60,8 @@ def historical_signal(prices, fast, slow):
 
 
 def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=None, step=MINUTE,
-             slippage_bps=Decimal(0), fast=DEFAULT_FAST, slow=DEFAULT_SLOW, trailing_stop=None):
+             slippage_bps=Decimal(0), fast=DEFAULT_FAST, slow=DEFAULT_SLOW, trailing_stop=None,
+             cooldown_minutes=None, max_loss_percent=None):
     cash = STARTING_CASH
     units = Decimal(0)
     first = next(index for index, (timestamp, _, _) in enumerate(prices) if timestamp >= start)
@@ -67,6 +69,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
     pending = "HOLD"
     reason = "Crossover"
     entry = None
+    last_sale = None
     trailing_peak = None
     fills = []
     equity_history = [(start, STARTING_CASH, STARTING_CASH)]
@@ -110,6 +113,7 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
             units = Decimal(0)
             entry = None
             trailing_peak = None
+            last_sale = timestamp
             sells += 1
         if filled_units:
             fills.append({"time": datetime.fromtimestamp(timestamp, UTC), "side": pending,
@@ -133,6 +137,13 @@ def simulate(prices, start, budget=ORDER_BUDGET, stop_loss=None, take_profit=Non
                 pending, reason = "SELL", "Take profit"
             elif trailing_stop is not None and closed * 100 <= trailing_peak * (100 - trailing_stop):
                 pending, reason = "SELL", "Trailing stop"
+        elif pending == "BUY":
+            loss_limit_reached = (max_loss_percent is not None and
+                                  cash * 100 <= STARTING_CASH * (100 - max_loss_percent))
+            cooling_down = (cooldown_minutes is not None and last_sale is not None and
+                            timestamp + step < last_sale + cooldown_minutes * MINUTE)
+            if loss_limit_reached or cooling_down:
+                pending = "HOLD"
 
     return {
         "candles": len(prices) - first,
@@ -216,6 +227,8 @@ def index():
     stop_text = params.get("stop_loss", "")
     profit_text = params.get("take_profit", "")
     trailing_text = params.get("trailing_stop", "")
+    cooldown_text = params.get("cooldown_minutes", "")
+    max_loss_text = params.get("max_loss_percent", "")
     slippage_text = params.get("slippage_bps", "0")
     fast_text = params.get("fast_period", str(DEFAULT_FAST))
     slow_text = params.get("slow_period", str(DEFAULT_SLOW))
@@ -235,6 +248,10 @@ def index():
                 stop_loss = read_amount(stop_text, "stop-loss percentage", Decimal("99.99"), optional=True)
                 take_profit = read_amount(profit_text, "take-profit percentage", optional=True)
                 trailing_stop = read_amount(trailing_text, "trailing-stop percentage", Decimal("99.99"), optional=True)
+                cooldown_minutes = (read_period(cooldown_text, "buy cooldown in minutes", 1, MAX_COOLDOWN_MINUTES)
+                                    if cooldown_text.strip() else None)
+                max_loss_percent = read_amount(max_loss_text, "maximum portfolio loss percentage", Decimal("99.99"),
+                                               optional=True)
                 slippage_bps = read_amount(slippage_text, "slippage amount in basis points", MAX_SLIPPAGE_BPS,
                                            optional=True, minimum=Decimal(0)) or Decimal(0)
                 fast = read_period(fast_text, "fast SMA period", 2, MAX_FAST)
@@ -259,7 +276,8 @@ def index():
                     status = 503
                 else:
                     settings = {"budget": budget, "stop_loss": stop_loss, "take_profit": take_profit,
-                                "step": step, "slippage_bps": slippage_bps, "trailing_stop": trailing_stop}
+                                "step": step, "slippage_bps": slippage_bps, "trailing_stop": trailing_stop,
+                                "cooldown_minutes": cooldown_minutes, "max_loss_percent": max_loss_percent}
                     result = simulate(prices, start, fast=fast, slow=slow, **settings)
                     if compare_default:
                         if (fast, slow) == (DEFAULT_FAST, DEFAULT_SLOW):
@@ -278,6 +296,7 @@ def index():
                     permalink = url_for(".index", run=1, product=product, interval=interval, window=window,
                                          end=aligned_end, budget=budget, stop_loss=stop_loss,
                                          take_profit=take_profit, trailing_stop=trailing_stop,
+                                         cooldown_minutes=cooldown_minutes, max_loss_percent=max_loss_percent,
                                          slippage_bps=slippage_bps, fast_period=fast, slow_period=slow,
                                          compare_default=1 if compare_default else None)
                     if result["fills"]:
@@ -286,6 +305,7 @@ def index():
     return render_template("backtest.html", products=PRODUCTS, windows=WINDOWS, product=product,
                            window=window, end=end_text, budget=budget_text, stop_loss=stop_text, take_profit=profit_text,
                            trailing_stop=trailing_text, compare_default=compare_default, comparison=comparison,
+                           cooldown_minutes=cooldown_text, max_cooldown=MAX_COOLDOWN_MINUTES, max_loss_percent=max_loss_text,
                            comparison_message=comparison_message,
                            slippage=slippage_text, max_slippage=MAX_SLIPPAGE_BPS,
                            fast=fast_text, slow=slow_text, max_fast=MAX_FAST, max_slow=MAX_SLOW, strategy=strategy,

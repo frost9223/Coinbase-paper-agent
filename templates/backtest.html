@@ -85,6 +85,14 @@
       <input id="test-trailing-stop" name="trailing_stop" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ trailing_stop }}">
     </div>
     <div>
+      <label for="test-cooldown">Entry cooldown (minutes)</label>
+      <input id="test-cooldown" name="cooldown_minutes" type="number" min="1" max="{{ max_cooldown }}" step="1" inputmode="numeric" placeholder="Optional" value="{{ cooldown_minutes }}">
+    </div>
+    <div>
+      <label for="test-max-loss">Maximum strategy loss (%)</label>
+      <input id="test-max-loss" name="max_loss_percent" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal" placeholder="Optional" value="{{ max_loss_percent }}">
+    </div>
+    <div>
       <label for="test-slippage">Slippage (bps)</label>
       <input id="test-slippage" name="slippage_bps" type="number" min="0" max="{{ max_slippage }}" step="0.01" inputmode="decimal" aria-describedby="slippage-note" value="{{ slippage }}">
     </div>
@@ -220,7 +228,7 @@
     {% if compare_default %}
       <h3 id="comparison-heading">5/20 SMA comparison</h3>
       {% if comparison %}
-        <p>Both strategies use the same available candles, buy amount, fees, slippage, and exit settings.</p>
+        <p>Both strategies use the same available candles, buy amount, fees, slippage, and entry and exit settings.</p>
         <table aria-labelledby="comparison-heading">
           <thead><tr><th scope="col">Metric</th><th scope="col">{{ strategy[0] }}/{{ strategy[1] }} SMA</th><th scope="col">5/20 SMA</th></tr></thead>
           <tbody>
@@ -265,6 +273,7 @@
     <summary>How fills and fees are modeled</summary>
     <p>Each simulation starts with $1,000. The strategy uses the selected buy amount and holds one position at a time. The benchmark spends the same amount at the first available candle’s open and holds through the end.</p>
     <p>The strategy compares a fast and a slow simple moving average (SMA) of completed closes. A crossover requires one more consecutive close than the slow period. A fixed stop loss or take profit compares the close with the entry price before fees. A trailing stop tracks the highest checked close since entry, starting at the entry price. A triggered rule takes priority over the crossover.</p>
+    <p>The optional entry cooldown starts at the last full sale. The maximum strategy loss compares cash with the starting $1,000 while the portfolio is flat. Both rules are checked at the signal candle close and only affect new crossover buys.</p>
     <p>Strategy fills use the next available open adjusted by slippage, which can differ from the trigger price. The buy-and-hold benchmark uses the same slippage setting for its buy. An open position is valued at the final close. Each simulated buy or sell includes a 0.6% fee.</p>
     <p>Earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. These settings apply only to this replay.</p>
   </details>

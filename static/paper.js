@@ -238,6 +238,40 @@ async function setup() {
     };
     const rulesForm = document.querySelector("#exit-rules");
     const rulesFields = rulesForm?.querySelector("fieldset");
+    const loadOther = document.querySelector("#load-other-settings");
+    const settingsStatus = document.querySelector("#settings-status");
+    const settingsLink = document.querySelector("#backtest-settings-link");
+    const settingsNote = document.querySelector("#backtest-settings-note");
+    const backtestPath = settingsLink.getAttribute("href");
+    const fillSettingsForm = (portfolio) => {
+        const { fast, slow } = strategyPeriods(portfolio);
+        const rules = portfolio.exitRules ?? {};
+        const fields = rulesForm.elements;
+        fields.fastPeriod.value = fast;
+        fields.slowPeriod.value = slow;
+        fields.stopLoss.value = rules.stopLoss ?? "";
+        fields.takeProfit.value = rules.takeProfit ?? "";
+        fields.trailingStop.value = rules.trailingStop ?? "";
+        fields.cooldownMinutes.value = rules.cooldownMinutes ?? "";
+        fields.maxLossPercent.value = rules.maxLossPercent ?? "";
+        fields.strategyEnabled.checked = rules.strategyEnabled !== false;
+        fields.strategyBuySize.value = (rules.strategyBuySize ?? BUY_SIZE).toFixed(2);
+    };
+    const linkSavedSettings = (product, portfolio) => {
+        const { fast, slow } = strategyPeriods(portfolio);
+        const rules = portfolio.exitRules ?? {};
+        const budget = rules.strategyBuySize ?? BUY_SIZE;
+        const params = new URLSearchParams({ product, budget, fast_period: fast, slow_period: slow });
+        for (const [name, value] of [
+            ["stop_loss", rules.stopLoss], ["take_profit", rules.takeProfit],
+            ["trailing_stop", rules.trailingStop], ["cooldown_minutes", rules.cooldownMinutes],
+            ["max_loss_percent", rules.maxLossPercent]
+        ]) {
+            if (value != null) params.set(name, value);
+        }
+        settingsLink.href = `${backtestPath}?${params}`;
+        settingsNote.hidden = budget <= STARTING_CASH;
+    };
     const auto = document.querySelector("#auto-check");
     const autoScope = document.querySelector("#auto-scope");
     const sessionStatus = document.querySelector("#auto-session-status");
@@ -281,6 +315,7 @@ async function setup() {
     };
     const render = (product, portfolio) => {
         displayedPortfolio = portfolio;
+        linkSavedSettings(product, portfolio);
         const { cash, units, last, mark = last } = portfolio;
         document.querySelector("#signal").textContent = last?.end === mark?.end ? last?.side ?? "—" : "—";
         const pending = portfolio.pendingLimitOrder;
@@ -388,6 +423,14 @@ async function setup() {
             const limitAction = action === "QUEUE" || action === "EDIT" || action === "CANCEL";
             if (!limitAction) status.textContent = marketAction ? "Checking Coinbase…" : "";
             try {
+                if (action === "COPY_SETTINGS") {
+                    const source = products.find((candidate) => candidate !== product);
+                    if (!source) return;
+                    const { portfolio } = await portfolioFor(database, source);
+                    fillSettingsForm(portfolio);
+                    settingsStatus.textContent = `Loaded ${source} settings. Save to apply them to ${product}.`;
+                    return;
+                }
                 const check = async (target) => {
                     const requestedPeriods = action === "CHECK" ?
                         strategyPeriods((await portfolioFor(database, target)).portfolio) : undefined;
@@ -417,16 +460,8 @@ async function setup() {
                 const result = await check(product);
                 if (!result || controller?.signal.aborted) return;
                 if (rulesForm && !action) {
-                    const { fast, slow } = strategyPeriods(result.portfolio);
-                    rulesForm.elements.fastPeriod.value = fast;
-                    rulesForm.elements.slowPeriod.value = slow;
-                    rulesForm.elements.stopLoss.value = result.portfolio.exitRules?.stopLoss ?? "";
-                    rulesForm.elements.takeProfit.value = result.portfolio.exitRules?.takeProfit ?? "";
-                    rulesForm.elements.trailingStop.value = result.portfolio.exitRules?.trailingStop ?? "";
-                    rulesForm.elements.cooldownMinutes.value = result.portfolio.exitRules?.cooldownMinutes ?? "";
-                    rulesForm.elements.maxLossPercent.value = result.portfolio.exitRules?.maxLossPercent ?? "";
-                    rulesForm.elements.strategyEnabled.checked = result.portfolio.exitRules?.strategyEnabled !== false;
-                    rulesForm.elements.strategyBuySize.value = (result.portfolio.exitRules?.strategyBuySize ?? BUY_SIZE).toFixed(2);
+                    fillSettingsForm(result.portfolio);
+                    settingsStatus.textContent = "";
                     sellPortion.value = "100";
                     resetLimitForm();
                     limitStatus.textContent = "";
@@ -435,6 +470,8 @@ async function setup() {
                 if (marketAction || !action || exitRules) void refreshMarket(product, strategyPeriods(result.portfolio));
                 if (limitAction) {
                     limitStatus.textContent = result.message ?? "";
+                } else if (exitRules) {
+                    settingsStatus.textContent = result.message ?? "";
                 } else {
                     status.textContent = result.message ?? (action ? "Paper check complete." : "");
                     if (marketAction) limitStatus.textContent = "";
@@ -446,7 +483,8 @@ async function setup() {
                     return;
                 }
                 checkUnavailable = true;
-                (limitAction ? limitStatus : status).textContent = error instanceof TypeError ? "Check your connection and try again." :
+                const feedback = limitAction ? limitStatus : exitRules || action === "COPY_SETTINGS" ? settingsStatus : status;
+                feedback.textContent = error instanceof TypeError ? "Check your connection and try again." :
                     error?.message || "The paper portfolio could not be saved.";
             } finally {
                 activeRun = undefined;
@@ -563,6 +601,7 @@ async function setup() {
             limitStatus.textContent = "";
             editLimit.focus();
         });
+        loadOther.addEventListener("click", () => { void run("COPY_SETTINGS"); });
         rulesForm?.addEventListener("submit", (event) => {
             event.preventDefault();
             const {
@@ -570,7 +609,7 @@ async function setup() {
                 cooldownMinutes, maxLossPercent, fastPeriod, slowPeriod
             } = rulesForm.elements;
             if (fastPeriod.valueAsNumber >= slowPeriod.valueAsNumber) {
-                status.textContent = "The slow SMA period must be longer than the fast SMA period.";
+                settingsStatus.textContent = "The slow SMA period must be longer than the fast SMA period.";
                 slowPeriod.focus();
                 return;
             }
