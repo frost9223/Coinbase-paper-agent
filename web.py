@@ -1,6 +1,7 @@
 """On-demand paper trading page for Render."""
 import time
 from functools import lru_cache
+from os import getenv
 
 from flask import Flask, jsonify, render_template_string, request, url_for
 
@@ -31,6 +32,11 @@ PAGE = """
   canvas:focus-visible { outline: 2px solid #a9d3ff; outline-offset: 3px; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
   h1 { font-size: clamp(1.55rem, 5vw, 2rem); margin: 0; }
+  #paper-account { margin: 1rem 0; }
+  #paper-account summary { cursor: pointer; font-weight: 650; }
+  #paper-account [role="status"]:empty { margin: 0; }
+  #paper-account [hidden] { display: none; }
+  #paper-account input { width: min(100%, 18rem); }
   .jump-nav {
     position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap;
     gap: .35rem .8rem; padding: .6rem .1rem; background: #0e1523;
@@ -105,7 +111,21 @@ PAGE = """
     <a href="#history-panel">History</a>
     <a href="{{ backtest_url }}">Historical backtest</a>
   </nav>
-  <p>Each pair starts with $1,000 in simulated cash. This browser saves your balances and trades.</p>
+  <p>Each pair starts with $1,000 in simulated cash. <span id="paper-storage-note">Guest portfolios are saved in this browser.</span></p>
+  {% if account %}
+  <details id="paper-account" class="panel" data-url="{{ account.url }}" data-key="{{ account.key }}">
+    <summary>Sign in to save across devices</summary>
+    <form class="manual" hidden>
+      <div>
+        <label for="paper-email">Email address</label>
+        <input id="paper-email" name="email" type="email" autocomplete="email" required maxlength="254">
+      </div>
+      <button type="submit">Send sign-in link</button>
+    </form>
+    <p role="status"></p>
+    <button id="paper-sign-out" type="button" class="secondary" hidden>Sign out</button>
+  </details>
+  {% endif %}
   <section class="pair-summary" aria-label="Saved paper portfolios">
     {% for pair in products %}
     <div data-pair-summary="{{ pair }}">
@@ -447,6 +467,11 @@ PAGE = """
   </div>
   </div>
 </main>
+{% if account %}
+<script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"
+        integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ"
+        crossorigin="anonymous"></script>
+{% endif %}
 <script type="module" src="{{ script }}"></script>
 """
 
@@ -458,9 +483,15 @@ def health():
 
 @app.get("/")
 def dashboard():
+    project_url = getenv("SUPABASE_URL", "")
+    publishable_key = getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    account = None
+    if project_url.startswith("https://") and publishable_key.startswith("sb_publishable_"):
+        account = {"url": project_url, "key": publishable_key}
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
-                                  script=url_for("static", filename="paper.js", v="12"))
+                                  account=account,
+                                  script=url_for("static", filename="paper.js", v="13"))
 
 
 @app.get("/signal/<product>")

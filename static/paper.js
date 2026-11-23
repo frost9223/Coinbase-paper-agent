@@ -4,6 +4,7 @@ import {
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
+import { setupPaperAccount } from "./paper-account.js";
 import { setupWakeLock } from "./wake-lock.js";
 import { setupPriceWatch } from "./price-watch.js";
 import { cancelLimitOrder, checkLimitOrder, editLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";
@@ -106,58 +107,75 @@ function samePeriods(a, b) {
     return a.fast === b.fast && a.slow === b.slow;
 }
 
-function portfolioFor(database, product, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder, requestedPeriods } = {}) {
+function changePortfolio(portfolio, { candle, action, buySize, sellPercent, exitRules, order, expectedOrder, requestedPeriods }) {
+    let result = { portfolio };
+    if (action === "QUEUE") {
+        result = placeLimitOrder(portfolio, order);
+    } else if (action === "EDIT" || action === "CANCEL") {
+        if (sameLimitOrder(expectedOrder, portfolio.pendingLimitOrder)) {
+            result = action === "EDIT" ? editLimitOrder(portfolio, order) : cancelLimitOrder(portfolio);
+        } else {
+            result.message = "The pending order changed. Review it before trying again.";
+        }
+    } else if (exitRules) {
+        let configured = { ...portfolio, exitRules };
+        if (!samePeriods(strategyPeriods(portfolio), strategyPeriods(configured))) {
+            const mark = portfolio.mark ?? portfolio.last;
+            configured = { ...configured, last: null, ...(mark ? { mark } : {}) };
+        }
+        result = { portfolio: configured, message: "Paper strategy settings saved." };
+    } else if (requestedPeriods && !samePeriods(requestedPeriods, strategyPeriods(portfolio))) {
+        result.message = "Strategy settings changed. Run another paper check.";
+    } else if (candle) {
+        if (action === "CHECK") {
+            const updated = applySignal(portfolio, candle);
+            const fill = updated.trades.length > portfolio.trades.length ? updated.trades.at(-1) : undefined;
+            let message;
+            if (fill) message = fill.source === "Strategy" ?
+                `Strategy ${fill.side.toLowerCase()} filled.` : `${fill.source} filled.`;
+            else if (updated !== portfolio && portfolio.exitRules?.strategyEnabled !== false &&
+                candle.signalAvailable !== false && candle.side === "BUY" && portfolio.units === 0) {
+                message = strategyEntryBlock(portfolio, candle, STARTING_CASH);
+                if (!message && portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
+                    message = "Strategy buy skipped because the amount exceeds your simulated cash.";
+                }
+            }
+            const expiry = portfolio.pendingLimitOrder?.expiresAt;
+            if (expiry && candle.end >= expiry && !updated.pendingLimitOrder) {
+                message = message ? `Limit order expired. ${message}` : "Limit order expired.";
+            }
+            if (!message && candle.signalAvailable === false) {
+                message = "Price checked. Crossover signal unavailable.";
+            }
+            result = { portfolio: updated, message };
+        } else {
+            result = applyManualTrade(portfolio, candle, action, buySize, sellPercent);
+        }
+    }
+    return result;
+}
+
+function portfolioFor(database, cloud, product, options = {}) {
+    const { candle, action, exitRules, order } = options;
+    const writing = candle || exitRules || order || action === "CANCEL";
+    if (cloud) {
+        if (!writing) return cloud.read().then((portfolios) => ({ portfolio: portfolios[product] ?? newPortfolio() }));
+        return cloud.save((portfolios) => {
+            const portfolio = portfolios[product] ?? newPortfolio();
+            const result = changePortfolio(portfolio, options);
+            const next = result.portfolio === portfolio ? portfolios : { ...portfolios, [product]: result.portfolio };
+            return { next, result };
+        });
+    }
+
     return new Promise((resolve, reject) => {
-        const transaction = database.transaction("portfolios", candle || exitRules || order || action === "CANCEL" ? "readwrite" : "readonly");
+        const transaction = database.transaction("portfolios", writing ? "readwrite" : "readonly");
         const store = transaction.objectStore("portfolios");
         const reading = store.get(product);
         let result;
         reading.onsuccess = () => {
             const portfolio = reading.result ?? newPortfolio();
-            result = { portfolio };
-            if (action === "QUEUE") {
-                result = placeLimitOrder(portfolio, order);
-            } else if (action === "EDIT" || action === "CANCEL") {
-                if (sameLimitOrder(expectedOrder, portfolio.pendingLimitOrder)) {
-                    result = action === "EDIT" ? editLimitOrder(portfolio, order) : cancelLimitOrder(portfolio);
-                } else {
-                    result.message = "The pending order changed. Review it before trying again.";
-                }
-            } else if (exitRules) {
-                let configured = { ...portfolio, exitRules };
-                if (!samePeriods(strategyPeriods(portfolio), strategyPeriods(configured))) {
-                    const mark = portfolio.mark ?? portfolio.last;
-                    configured = { ...configured, last: null, ...(mark ? { mark } : {}) };
-                }
-                result = { portfolio: configured, message: "Paper strategy settings saved." };
-            } else if (requestedPeriods && !samePeriods(requestedPeriods, strategyPeriods(portfolio))) {
-                result.message = "Strategy settings changed in another tab. Run another paper check.";
-            } else if (candle) {
-                if (action === "CHECK") {
-                    const updated = applySignal(portfolio, candle);
-                    const fill = updated.trades.length > portfolio.trades.length ? updated.trades.at(-1) : undefined;
-                    let message;
-                    if (fill) message = fill.source === "Strategy" ?
-                        `Strategy ${fill.side.toLowerCase()} filled.` : `${fill.source} filled.`;
-                    else if (updated !== portfolio && portfolio.exitRules?.strategyEnabled !== false &&
-                        candle.signalAvailable !== false && candle.side === "BUY" && portfolio.units === 0) {
-                        message = strategyEntryBlock(portfolio, candle, STARTING_CASH);
-                        if (!message && portfolio.cash < (portfolio.exitRules?.strategyBuySize ?? BUY_SIZE)) {
-                            message = "Strategy buy skipped because the amount exceeds your simulated cash.";
-                        }
-                    }
-                    const expiry = portfolio.pendingLimitOrder?.expiresAt;
-                    if (expiry && candle.end >= expiry && !updated.pendingLimitOrder) {
-                        message = message ? `Limit order expired. ${message}` : "Limit order expired.";
-                    }
-                    if (!message && candle.signalAvailable === false) {
-                        message = "Price checked. Crossover signal unavailable.";
-                    }
-                    result = { portfolio: updated, message };
-                } else {
-                    result = applyManualTrade(portfolio, candle, action, buySize, sellPercent);
-                }
-            }
+            result = changePortfolio(portfolio, options);
             if (result.portfolio !== portfolio) store.put(result.portfolio, product);
         };
         transaction.oncomplete = () => resolve(result);
@@ -363,7 +381,9 @@ async function setup() {
     }
 
     try {
-        const database = await openLedger();
+        const cloud = await setupPaperAccount(products);
+        const database = cloud ? null : await openLedger();
+        const getPortfolio = (product, options) => portfolioFor(database, cloud, product, options);
         let activeRun;
         let restoring = false;
         let automaticRequest;
@@ -385,8 +405,10 @@ async function setup() {
             }
         };
         const refreshPairSummaries = async () => {
-            const totals = await Promise.all(products.map((product) => portfolioFor(database, product)));
-            totals.forEach(({ portfolio }, i) => {
+            const saved = cloud ? await cloud.read() : null;
+            const portfolios = saved ? products.map((product) => saved[product] ?? newPortfolio()) :
+                (await Promise.all(products.map((product) => getPortfolio(product)))).map(({ portfolio }) => portfolio);
+            portfolios.forEach((portfolio, i) => {
                 const mark = portfolio.mark ?? portfolio.last;
                 const { equity, total } = positionProfitLoss(portfolio, mark?.price, STARTING_CASH);
                 document.querySelector(`[data-pair-summary="${products[i]}"] .pair-value`).textContent =
@@ -426,18 +448,18 @@ async function setup() {
                 if (action === "COPY_SETTINGS") {
                     const source = products.find((candidate) => candidate !== product);
                     if (!source) return;
-                    const { portfolio } = await portfolioFor(database, source);
+                    const { portfolio } = await getPortfolio(source);
                     fillSettingsForm(portfolio);
                     settingsStatus.textContent = `Loaded ${source} settings. Save to apply them to ${product}.`;
                     return;
                 }
                 const check = async (target) => {
                     const requestedPeriods = action === "CHECK" ?
-                        strategyPeriods((await portfolioFor(database, target)).portfolio) : undefined;
+                        strategyPeriods((await getPortfolio(target)).portfolio) : undefined;
                     const candle = marketAction ?
                         await fetchCandle(target, action, controller?.signal, requestedPeriods) : undefined;
                     if (controller?.signal.aborted) return;
-                    return portfolioFor(database, target, {
+                    return getPortfolio(target, {
                         candle, action, buySize, sellPercent, exitRules, order, expectedOrder, requestedPeriods
                     });
                 };
@@ -520,7 +542,7 @@ async function setup() {
             timer = setInterval(tick, AUTO_INTERVAL);
         };
         await run(false);
-        setupPortfolioBackup(database, products, () => run(false), async () => {
+        setupPortfolioBackup(database, cloud, products, () => run(false), async () => {
             restoring = true;
             auto.checked = false;
             auto.disabled = autoScope.disabled = true;

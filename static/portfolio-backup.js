@@ -165,7 +165,7 @@ function replacePortfolios(database, products, portfolios) {
     });
 }
 
-export function setupPortfolioBackup(database, products, refresh, beforeRestore = async () => {}) {
+export function setupPortfolioBackup(database, cloud, products, refresh, beforeRestore = async () => {}) {
     const exportButton = document.querySelector("#backup-export");
     const fileInput = document.querySelector("#backup-file");
     const restoreButton = document.querySelector("#backup-restore");
@@ -185,7 +185,7 @@ export function setupPortfolioBackup(database, products, refresh, beforeRestore 
         busy = true;
         updateControls();
         try {
-            const portfolios = await readPortfolios(database, products);
+            const portfolios = cloud ? await cloud.read() : await readPortfolios(database, products);
             const exportedAt = new Date().toISOString();
             const backup = { format: FORMAT, version: VERSION, exportedAt, portfolios };
             validateBackup(backup, products);
@@ -248,7 +248,8 @@ export function setupPortfolioBackup(database, products, refresh, beforeRestore 
         try {
             const release = await beforeRestore();
             try {
-                await replacePortfolios(database, products, reviewed);
+                if (cloud) await cloud.replace(reviewed);
+                else await replacePortfolios(database, products, reviewed);
             } finally {
                 release?.();
             }

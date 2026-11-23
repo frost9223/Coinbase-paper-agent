@@ -1,0 +1,115 @@
+const TABLE = "paper_portfolios";
+
+export function cloudPortfolios(client, userId, products) {
+    const rows = () => client.from(TABLE);
+    const readRow = async () => {
+        const { data, error } = await rows().select("portfolios,revision").eq("user_id", userId).maybeSingle();
+        if (error) throw new Error("Could not load your saved paper portfolio. Try again.");
+        return data;
+    };
+
+    const save = async (edit) => {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            const row = await readRow();
+            const portfolios = row?.portfolios ?? {};
+            const { next, result } = edit(portfolios);
+            if (next === portfolios) return result;
+
+            const { data, error } = row
+                ? await rows().update({ portfolios: next, revision: row.revision + 1 })
+                    .eq("user_id", userId).eq("revision", row.revision).select("revision").maybeSingle()
+                : await rows().insert({ user_id: userId, portfolios: next }).select("revision").single();
+
+            if (!row && error?.code === "23505") continue;
+            if (error) throw new Error("Could not confirm the account save. Reload and check your history before retrying.");
+            if (data) return result;
+        }
+        throw new Error("Your portfolio changed on another device. Try again.");
+    };
+
+    return {
+        async read() {
+            const portfolios = (await readRow())?.portfolios ?? {};
+            return Object.fromEntries(products.map((product) => [product, portfolios[product] ?? null]));
+        },
+        save,
+        replace(portfolios) {
+            return save(() => ({ next: portfolios }));
+        }
+    };
+}
+
+export async function setupPaperAccount(products) {
+    const panel = document.querySelector("#paper-account");
+    if (!panel) return null;
+
+    const status = panel.querySelector("[role=status]");
+    const form = panel.querySelector("form");
+    const emailField = form.elements.email;
+    const signOut = panel.querySelector("#paper-sign-out");
+    const callback = new URLSearchParams(location.search).has("code") ||
+        new URLSearchParams(location.hash.slice(1)).has("error_code");
+    let client;
+    let session;
+    try {
+        client = globalThis.supabase.createClient(panel.dataset.url, panel.dataset.key, {
+            auth: { flowType: "pkce" }
+        });
+        const response = await client.auth.getSession();
+        if (response.error) throw response.error;
+        session = response.data.session;
+    } catch {
+        status.textContent = "Account sign-in is unavailable. You can practice in this browser.";
+        return null;
+    }
+
+    const user = session?.user;
+    client.auth.onAuthStateChange((event, next) => {
+        if (event !== "INITIAL_SESSION" && next?.user?.id !== user?.id) location.reload();
+    });
+
+    if (user) {
+        panel.querySelector("summary").textContent = "Paper portfolio account";
+        panel.open = true;
+        status.textContent = `Signed in as ${user.email}. Paper trades save to this account.`;
+        document.querySelector("#paper-storage-note").textContent = "Your paper portfolios are saved to your account.";
+        signOut.hidden = false;
+        signOut.addEventListener("click", async () => {
+            signOut.disabled = true;
+            try {
+                const { error } = await client.auth.signOut({ scope: "local" });
+                if (error) throw error;
+                location.reload();
+            } catch {
+                status.textContent = "Could not sign out. Try again.";
+                signOut.disabled = false;
+            }
+        });
+        return cloudPortfolios(client, user.id, products);
+    }
+
+    form.hidden = false;
+    if (callback) {
+        panel.open = true;
+        status.textContent = "This sign-in link could not be used. Request a new link in this browser.";
+    }
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = form.querySelector("button");
+        button.disabled = true;
+        status.textContent = "Requesting sign-in link…";
+        try {
+            const { error } = await client.auth.signInWithOtp({
+                email: emailField.value.trim(),
+                options: { emailRedirectTo: `${location.origin}/` }
+            });
+            if (error) throw error;
+            status.textContent = "Check your email and open the sign-in link in this browser.";
+        } catch {
+            status.textContent = "Could not send a sign-in link. Check the address and try again in a minute.";
+        } finally {
+            button.disabled = false;
+        }
+    });
+    return null;
+}
