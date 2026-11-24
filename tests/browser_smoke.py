@@ -100,7 +100,11 @@ def run(tmp):
             page.locator("#trailing-stop").fill("3")
             page.locator("#strategy-enabled").uncheck()
             page.get_by_role("button", name="Save strategy settings").click()
-            expect(page.locator("#status")).to_contain_text("settings saved")
+            # Older simulator revisions report settings saves in the general status area.
+            settings_status = page.locator("#settings-status")
+            expect(settings_status if settings_status.count() else page.locator("#status")).to_contain_text(
+                "settings saved"
+            )
             page.locator(".limit-panel summary").click()
             page.locator("#limit-side").select_option("SELL")
             page.locator("#limit-price").fill("115")
