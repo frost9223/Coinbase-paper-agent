@@ -41,6 +41,7 @@ def install(app):
         MAIL_MODE=os.getenv("NORTH_MAIL_MODE", "off"),
         MAIL_DIRECTORY=directory / "mailbox",
         MAIL_FROM=os.getenv("NORTH_MAIL_FROM", ""),
+        MAILERSEND_API_TOKEN=os.getenv("MAILERSEND_API_TOKEN", "").strip(),
         SMTP_HOST=os.getenv("NORTH_SMTP_HOST", ""),
         SMTP_SECURITY=os.getenv("NORTH_SMTP_SECURITY", "starttls"),
         SMTP_PORT=int(os.getenv("NORTH_SMTP_PORT", "587")),
