@@ -25,6 +25,8 @@ def main():
         NORTH_STRIPE_TEST="0",
         NORTH_AI_ENABLED="0",
         NORTH_MAIL_MODE="local",
+        SUPABASE_URL="",
+        SUPABASE_PUBLISHABLE_KEY="",
     )
     from northsignal.account_mail import deliver_batch
     from northsignal.db import accounts, migrate

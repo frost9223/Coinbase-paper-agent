@@ -42,6 +42,8 @@ def run(tmp):
         NORTH_STRIPE_TEST="0",
         NORTH_AI_ENABLED="0",
         NORTH_MAIL_MODE="local",
+        SUPABASE_URL="",
+        SUPABASE_PUBLISHABLE_KEY="",
     )
     from market import describe_candles
     from northsignal.account_mail import deliver_batch

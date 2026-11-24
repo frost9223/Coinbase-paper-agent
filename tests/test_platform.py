@@ -44,6 +44,9 @@ class PlatformCase(unittest.TestCase):
             OPENAI_KEY="",
             OPENAI_MODEL="",
         )
+        env = patch.dict(os.environ, SUPABASE_URL="", SUPABASE_PUBLISHABLE_KEY="")
+        env.start()
+        self.addCleanup(env.stop)
         config.start()
         self.addCleanup(config.stop)
         pg = os.environ.get("NORTH_TEST_PG_URL")

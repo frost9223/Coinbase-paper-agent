@@ -119,7 +119,7 @@ For a licensing inquiry, describe BTC-USD and ETH-USD historical candles, the da
 
 ## Integration candidate notes
 
-Private development only. Supabase magic-link callbacks now target `/paper`; update the approved redirect allowlist before provider-backed testing. Legacy in-flight root callbacks are not supported by this candidate; request a new link after configuration. Both identity systems remain separate pending Phase 2. No live payments or AI provider use is authorized. GitHub Actions are manual-only to avoid unapproved charges. Run `node --experimental-default-type=module --test tests/paper_regression.mjs` locally for the paper regression suite.
+Private development only. Supabase magic-link callbacks now target `/paper`; update the approved redirect allowlist before provider-backed testing. Legacy in-flight root callbacks are not supported by this candidate; request a new link after configuration. Both identity systems remain separate pending Phase 2. No live payments or AI provider use is authorized. Local development and browser regression runs explicitly disable inherited Supabase configuration. The paper regression suite includes 15 checks, including mocked cloud revision conflicts and backup validation; it does not validate hosted Supabase policies. GitHub Actions are manual-only to avoid unapproved charges. Run `node --experimental-default-type=module --test tests/paper_regression.mjs` locally for the paper regression suite.
 
 ## Latest simulator and CLI documentation (main baseline)
 
