@@ -1,5 +1,6 @@
 """Offline regression checks. The default database is a disposable SQLite file."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -22,7 +23,7 @@ from werkzeug.security import check_password_hash
 from backtest import simulate
 from northsignal import account_mail, analytics
 from northsignal.db import account_mail as jobs
-from northsignal.db import accounts, events, migrate, reserve
+from northsignal.db import accounts, events, identity_links, migrate, reserve
 from web import app
 
 
@@ -41,6 +42,10 @@ class PlatformCase(unittest.TestCase):
             SESSION_COOKIE_SECURE=False,
             BILLING_TEST_ENABLED=False,
             AI_ENABLED=False,
+            IDENTITY_BRIDGE=False,
+            IDENTITY_APPLE=False,
+            IDENTITY_URL="",
+            IDENTITY_KEY="",
             OPENAI_KEY="",
             OPENAI_MODEL="",
         )
@@ -705,6 +710,157 @@ class PlatformTests(PlatformCase):
             self.assertEqual(account_mail.deliver_batch(), 0)
 
 
+class IdentityTests(PlatformCase):
+    origin = "https://abcdefghijklmnopqrst.supabase.co"
+    password = "a local test passphrase"
+
+    def setUp(self):
+        super().setUp()
+        app.config.update(IDENTITY_BRIDGE=True, IDENTITY_URL=self.origin, IDENTITY_KEY="sb_publishable_fixture")
+        self.subject = str(uuid.uuid4())
+        self.user = {
+            "id": self.subject, "email": "qa@example.invalid", "role": "authenticated",
+            "is_anonymous": False, "email_confirmed_at": "2026-01-01T00:00:00Z",
+            "user_metadata": {"premium": True, "role": "admin"},
+        }
+        self.provider = patch("northsignal.identity.requests.get")
+        self.get = self.provider.start()
+        self.addCleanup(self.provider.stop)
+        self.get.return_value.status_code = 200
+        self.get.return_value.json.side_effect = lambda: self.user
+
+    def token(self, **overrides):
+        claims = dict(iss=self.origin + "/auth/v1", sub=self.subject, aud="authenticated",
+                      role="authenticated", exp=int(time.time()) + 120)
+        claims.update(overrides)
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        # Deliberately unsigned fixture; the mock stands in for Auth server verification.
+        return "fixture." + payload + ".fixture"
+
+    def exchange(self, action, token=None, csrf=True, password=None):
+        data = {"csrf": self.csrf("/login")} if csrf else {}
+        if password is not None:
+            data["password"] = password
+        return self.c.post(
+            "/account/identity/" + action,
+            data=data, headers={"Authorization": "Bearer " + (token or self.token())},
+        )
+
+    def count_links(self):
+        with self.db.connect() as conn:
+            return conn.scalar(sa.select(sa.func.count()).select_from(identity_links))
+
+    def local_verified(self):
+        account = self.register()
+        self.verify_email()
+        return account
+
+    def logout_local(self):
+        self.assertEqual(self.c.post("/logout", data={"csrf": self.csrf("/account")}).status_code, 303)
+
+    def test_bridge_off_and_csrf_fail_before_provider(self):
+        app.config["IDENTITY_BRIDGE"] = False
+        self.assertEqual(self.exchange("sign-in").status_code, 404)
+        app.config["IDENTITY_BRIDGE"] = True
+        self.assertEqual(self.exchange("sign-in", csrf=False).status_code, 400)
+        self.get.assert_not_called()
+
+    def test_invalid_tokens_and_identity_service_fail_closed(self):
+        for changes in (
+            {"iss": "https://wrong.example/auth/v1"},
+            {"sub": str(uuid.uuid4())}, {"aud": "anon"}, {"role": "service_role"},
+            {"exp": int(time.time()) - 1},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.exchange("sign-in", self.token(**changes)).status_code, 401)
+        self.user["is_anonymous"] = True
+        self.assertEqual(self.exchange("sign-in").status_code, 401)
+        self.user["is_anonymous"] = False
+        self.user["email_confirmed_at"] = None
+        self.assertEqual(self.exchange("sign-in").status_code, 401)
+        self.user["email_confirmed_at"] = "2026-01-01T00:00:00Z"
+        self.get.return_value.status_code = 401
+        self.assertEqual(self.exchange("sign-in").status_code, 401)
+        self.get.return_value.status_code = 302
+        self.assertEqual(self.exchange("sign-in").status_code, 503)
+        self.get.side_effect = requests.Timeout("fixture")
+        self.assertEqual(self.exchange("sign-in").status_code, 503)
+        self.assertEqual(self.count_links(), 0)
+        self.assertFalse(self.get.call_args.kwargs["allow_redirects"])
+        self.assertEqual(self.get.call_args.args[0], self.origin + "/auth/v1/user")
+        with self.c.session_transaction() as session:
+            self.assertNotIn("account_id", session)
+
+    def test_link_requires_both_account_proofs_and_no_email_autolink(self):
+        self.register()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 403)
+        self.verify_email()
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+        self.assertEqual(self.exchange("link", password="wrong password").status_code, 403)
+        self.user["email"] = "relay@example.invalid"
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 403)
+        self.user["email"] = "qa@example.invalid"
+        self.assertEqual(self.count_links(), 0)
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.assertEqual(self.count_links(), 1)
+
+    def test_linked_login_preserves_account_and_restricts_writes(self):
+        original = self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        expiry = int(time.time()) + 60
+        token = self.token(exp=expiry)
+        self.assertEqual(self.exchange("sign-in", token).status_code, 204)
+        with self.c.session_transaction() as session:
+            self.assertEqual(session["account_id"], original["id"])
+            self.assertLessEqual(session["bridge_until"], expiry)
+            self.assertNotIn(token, str(dict(session)))
+        page = self.c.get("/account")
+        self.assertIn(b"Free", page.data)
+        self.assertEqual(self.c.post("/billing/checkout", data={"csrf": self.csrf("/account")}).status_code, 403)
+        self.assertEqual(self.c.post("/account/email/resend", data={"csrf": self.csrf("/account")}).status_code, 403)
+        with self.c.session_transaction() as session:
+            session["bridge_until"] = int(time.time()) - 1
+        self.assertEqual(self.c.get("/account").status_code, 302)
+        with self.c.session_transaction() as session:
+            self.assertNotIn("account_id", session)
+
+    def test_linked_identity_cannot_replace_another_account_session(self):
+        original = self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        second = uuid.uuid4().hex
+        with self.db.begin() as conn:
+            conn.execute(accounts.insert().values(
+                id=second, email="other@example.invalid", password_hash=original["password_hash"],
+                verified_at=int(time.time()),
+            ))
+        self.logout_local()
+        self.assertEqual(self.c.post("/login", data={
+            "email": "other@example.invalid", "password": self.password, "csrf": self.csrf("/login"),
+        }).status_code, 303)
+        self.assertEqual(self.exchange("sign-in").status_code, 409)
+        self.user["email"] = "other@example.invalid"
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 409)
+        self.assertEqual(self.count_links(), 1)
+        with self.c.session_transaction() as session:
+            self.assertEqual(session["account_id"], second)
+
+    def test_link_removal_and_session_version_revoke_local_bridge(self):
+        original = self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().where(accounts.c.id == original["id"]).values(session_version=1))
+        self.assertEqual(self.c.get("/account").status_code, 302)
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        with self.db.begin() as conn:
+            conn.execute(identity_links.delete())
+        self.assertEqual(self.c.get("/account").status_code, 302)
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+
+
 class MigrationTests(PlatformCase):
     start_revision = "0001_accounts"
 
@@ -732,6 +888,7 @@ class MigrationTests(PlatformCase):
         self.assertEqual(saved["premium_until"], original["until"])
         self.assertEqual(saved["stripe_customer"], "cus_old")
         self.assertIsNone(saved["verified_at"])
+        self.assertTrue(sa.inspect(self.db).has_table("identity_links"))
         with self.c.session_transaction() as session:
             session["account_id"] = original["id"]
         res = self.c.get("/account")
