@@ -9,6 +9,7 @@ from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, si
 from backtest import backtest
 from market import market
 from northsignal import install
+from northsignal import auth, identity
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
@@ -126,6 +127,18 @@ PAGE = """
       <button type="submit">Send sign-in link</button>
     </form>
     <p role="status"></p>
+    {% if account.apple %}<button id="paper-apple" type="button" hidden>Continue with Apple</button>{% endif %}
+    {% if account.bridge %}
+    <div id="paper-identity-bridge" data-csrf="{{ account.csrf }}" hidden>
+      <p>Use the same verified identity for your research account. Link once using your existing North Signal password. The email addresses must match.</p>
+      <a href="{{ url_for('account.login') }}">Sign in to existing North Signal account first</a>
+      <label for="bridge-password">North Signal password</label>
+      <input id="bridge-password" type="password" autocomplete="current-password" maxlength="128">
+      <button id="bridge-link" type="button">Link existing account</button>
+      <button id="bridge-login" type="button">Open linked research account</button>
+      <p role="status" id="bridge-status"></p>
+    </div>
+    {% endif %}
     <button id="paper-sign-out" type="button" class="secondary" hidden>Sign out</button>
   </details>
   {% endif %}
@@ -490,11 +503,16 @@ def dashboard():
     publishable_key = getenv("SUPABASE_PUBLISHABLE_KEY", "")
     account = None
     if project_url.startswith("https://") and publishable_key.startswith("sb_publishable_"):
-        account = {"url": project_url, "key": publishable_key}
+        bridge = identity.configured() and project_url.rstrip("/") == app.config["IDENTITY_URL"]
+        account = {
+            "url": project_url, "key": publishable_key, "bridge": bridge,
+            "apple": bridge and app.config["IDENTITY_APPLE"],
+            "csrf": auth.csrf_token() if bridge else "",
+        }
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
                                   account=account,
-                                  script=url_for("static", filename="paper.js", v="13"))
+                                  script=url_for("static", filename="paper.js", v="14"))
 
 
 @app.get("/signal/<product>")

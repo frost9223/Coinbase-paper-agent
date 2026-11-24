@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block title %}Your account · North Signal{% endblock %}
 {% block body %}<section class="panel auth"><p class="eyebrow">Research membership</p><h1>Your account</h1><p>{{ g.account.email }}</p>
+{% if session.get('bridge_until') %}<p>This is a short linked-identity session. <a href="{{ url_for('account.login') }}">Sign in with your North Signal password</a> for account changes and subscription actions.</p>{% endif %}
 {% if message %}<p class="alert" role="status">{{ message }}</p>{% endif %}
 {% if g.account.verified_at %}<p>Email verified.</p>
 {% elif mail_enabled %}

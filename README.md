@@ -79,6 +79,10 @@ The worker posts one plaintext account message to the fixed MailerSend HTTPS end
 
 Before hosted testing, verify a persistent migrated account database, a stable shared signing key, approved recipient/sender restrictions and a supported worker execution method on the existing plan. Both web and worker must share the same database and signing key. No new worker, database, plan upgrade or production configuration is authorized by this change. An API test accepting a message must be followed by confirmation of actual inbox delivery and account verification/reset; do not treat a provider acknowledgment or mocked tests as live acceptance.
 
+## Staged Supabase identity bridge (Phase 2C)
+
+The optional bridge links an existing verified North Signal account to its verified Supabase identity through explicit password proof. It does not merge account records or automatically link by email. Both identity/Apple flags default off. See [Phase 2C identity design](docs/phase-2c-identity.md) for security boundaries, the unapplied additive migration, limited session behavior, Apple preparation and required acceptance gates. Do not enable it in hosted production until the remaining identity and database gates are met.
+
 ## Subscription and AI integrations
 
 **Stripe sandbox.** `northsignal/billing.py` implements hosted subscription Checkout, the customer portal and a signed webhook endpoint. Real charges are disabled in this build. For an approved sandbox integration test, configure `NORTH_STRIPE_TEST=1`, the test secret key, the endpoint signing secret, a test monthly USD Price, and the canonical public origin. Set `PREMIUM_MONTHLY_CENTS` to the Price's unit amount. Checkout verifies the currency, amount, monthly interval and test mode server-side. Configure a sandbox portal that supports cancellation. The account page links to the portal after the first checkout.

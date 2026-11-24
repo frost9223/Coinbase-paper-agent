@@ -4,7 +4,7 @@ import {
 import { setupPortfolioView } from "./portfolio-view.js";
 import { setupMarketView } from "./market-view.js";
 import { setupPortfolioBackup } from "./portfolio-backup.js";
-import { setupPaperAccount } from "./paper-account.js";
+import { setupPaperAccount } from "./paper-account.js?v=2";
 import { setupWakeLock } from "./wake-lock.js";
 import { setupPriceWatch } from "./price-watch.js";
 import { cancelLimitOrder, checkLimitOrder, editLimitOrder, placeLimitOrder, removeLimitOrder } from "./limit-orders.js";

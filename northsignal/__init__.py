@@ -7,10 +7,10 @@ from pathlib import Path
 
 import click
 import sqlalchemy as sa
-from flask import g, render_template, request, session
+from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import account_mail, auth, billing, research
+from . import account_mail, auth, billing, identity, research
 from .db import accounts, migrate
 
 
@@ -38,6 +38,10 @@ def install(app):
         PREMIUM_MONTHLY_CENTS=cents,
         BILLING_TEST_ENABLED=os.getenv("NORTH_STRIPE_TEST") == "1",
         AI_ENABLED=os.getenv("NORTH_AI_ENABLED") == "1",
+        IDENTITY_BRIDGE=os.getenv("NORTH_IDENTITY_BRIDGE") == "1",
+        IDENTITY_APPLE=os.getenv("NORTH_IDENTITY_APPLE") == "1",
+        IDENTITY_URL=os.getenv("SUPABASE_URL", "").rstrip("/"),
+        IDENTITY_KEY=os.getenv("SUPABASE_PUBLISHABLE_KEY", ""),
         MAIL_MODE=os.getenv("NORTH_MAIL_MODE", "off"),
         MAIL_DIRECTORY=directory / "mailbox",
         MAIL_FROM=os.getenv("NORTH_MAIL_FROM", ""),
@@ -74,6 +78,9 @@ def install(app):
             and app.secret_key
             and session.get("account_id")
         ):
+            if not identity.bridge_session_valid():
+                session.clear()
+                return
             with app.extensions["north_db"].connect() as conn:
                 g.account = (
                     conn.execute(
@@ -88,6 +95,9 @@ def install(app):
 
             if not g.account:
                 session.clear()
+            elif "bridge_until" in session and request.method not in {"GET", "HEAD", "OPTIONS"}:
+                if request.endpoint not in {"account.logout", "account.login", "account.identity_sign_in"}:
+                    abort(403, description="Sign in with your North Signal password for this action.")
 
     @app.context_processor
     def platform_context():
@@ -95,6 +105,7 @@ def install(app):
             monthly=f"${Decimal(cents) / 100:,.2f}",
             csrf=auth.csrf_token,
             mail_enabled=account_mail.configured(),
+            identity_enabled=identity.configured(),
             signed_in=bool(g.account),
             premium=auth.is_premium(),
             billing_enabled=billing.ready(),
