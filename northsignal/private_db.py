@@ -1,0 +1,155 @@
+"""Opt-in private PostgreSQL boundary. No credentials or hosted writes at import."""
+import sqlalchemy as sa
+from sqlalchemy.engine import make_url
+
+SCHEMA = "north_signal"
+APP_ROLE = "north_signal_app"
+MIGRATION_ROLE = "north_signal_migrator"
+CLIENT_ROLES = ("anon", "authenticated", "service_role")
+GRANTS = {
+    "accounts": "SELECT, INSERT, UPDATE",
+    "identity_links": "SELECT, INSERT",
+    "account_mail": "SELECT, INSERT, UPDATE, DELETE",
+    "usage_windows": "SELECT, INSERT, UPDATE, DELETE",
+    "billing_events": "SELECT, INSERT",
+}
+TABLES = frozenset((*GRANTS, "alembic_version"))
+
+
+class BoundaryError(RuntimeError):
+    """Safe, generic configuration or permission failure."""
+
+
+def checked_url(value, role, *, require_tls=True):
+    try:
+        url = make_url(value)
+        if url.drivername in {"postgres", "postgresql"}:
+            url = url.set(drivername="postgresql+psycopg")
+        username = url.username or ""
+        if (
+            url.drivername != "postgresql+psycopg"
+            or username.split(".")[0] != role
+            or not url.host or not url.database or not url.password
+            or url.port not in (None, 5432)
+            or set(url.query) - {"sslmode", "sslrootcert"}
+            or (require_tls and (
+                url.query.get("sslmode") != "verify-full" or not url.query.get("sslrootcert")
+            ))
+        ):
+            raise ValueError()
+        return url
+    except (ValueError, TypeError, sa.exc.ArgumentError):
+        raise BoundaryError("Private PostgreSQL requires the designated role, session port and verified TLS.") from None
+
+
+def role_check(conn, role):
+    row = conn.execute(sa.text("""
+        SELECT current_user AS active, session_user AS login,
+               r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication AS elevated,
+               EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid) AS member
+        FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+    """)).mappings().one()
+    if row["active"] != role or row["login"] != role or row["elevated"] or row["member"]:
+        raise BoundaryError("Unexpected or elevated database role.")
+
+
+def schema_check(conn, *, migration=False):
+    role_check(conn, MIGRATION_ROLE if migration else APP_ROLE)
+    row = conn.execute(sa.text("""
+        SELECT pg_catalog.pg_get_userbyid(n.nspowner) AS owner,
+               pg_catalog.has_schema_privilege(n.oid, 'USAGE') AS can_use,
+               pg_catalog.has_schema_privilege(n.oid, 'CREATE') AS can_create
+        FROM pg_catalog.pg_namespace n WHERE n.nspname = :schema
+    """), {"schema": SCHEMA}).mappings().first()
+    if (not row or row["owner"] != MIGRATION_ROLE or not row["can_use"]
+            or bool(row["can_create"]) != migration):
+        raise BoundaryError("Private schema ownership or privileges are not configured.")
+    names = set(conn.scalars(sa.text("""
+        SELECT c.relname FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = :schema AND c.relkind IN ('r','p','v','m','f')
+    """), {"schema": SCHEMA}))
+    if not names <= TABLES or (not migration and names != TABLES):
+        raise BoundaryError("Unexpected or incomplete private database schema.")
+    if migration:
+        legacy = conn.scalar(sa.text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
+                AND c.relname IN ('accounts','identity_links','account_mail','usage_windows','billing_events','alembic_version')
+            )
+        """))
+        if legacy:
+            raise BoundaryError("Legacy public account tables require a separate reconciliation plan.")
+        if names and "alembic_version" not in names:
+            raise BoundaryError("Existing private tables have no migration history.")
+
+
+def private_engine(value, *, require_tls=True):
+    url = checked_url(value, APP_ROLE, require_tls=require_tls)
+    db = sa.create_engine(
+        url, pool_pre_ping=True, pool_size=2, max_overflow=0, pool_timeout=5,
+        hide_parameters=True, connect_args={"connect_timeout": 5},
+        execution_options={"schema_translate_map": {None: SCHEMA}},
+    )
+
+    # Check at each checkout, not only on first connection. Application statements
+    # use explicitly translated schema names and never fall back to public.
+    @sa.event.listens_for(db, "engine_connect")
+    def verify(conn):
+        try:
+            schema_check(conn)
+            conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise sa.exc.OperationalError("Private database unavailable", None, BoundaryError("Private database preflight failed.")) from None
+
+    return db
+
+
+def migration_engine(runtime, migration, *, require_tls=True):
+    app_url = checked_url(runtime, APP_ROLE, require_tls=require_tls)
+    owner_url = checked_url(migration, MIGRATION_ROLE, require_tls=require_tls)
+    if (app_url.host, app_url.port or 5432, app_url.database) != (
+            owner_url.host, owner_url.port or 5432, owner_url.database):
+        raise BoundaryError("Runtime and migration targets must match.")
+    return sa.create_engine(owner_url, poolclass=sa.pool.NullPool,
+                            hide_parameters=True, connect_args={"connect_timeout": 5})
+
+
+def prepare_migration(conn):
+    schema_check(conn, migration=True)
+    # Transaction-local, no public or user-controlled search path. pg_temp last.
+    conn.execute(sa.text("SET LOCAL search_path TO north_signal, pg_temp"))
+    if conn.scalar(sa.text("SELECT current_schema()")) != SCHEMA:
+        raise BoundaryError("Private migration search path was not established.")
+    for role in (APP_ROLE, *CLIENT_ROLES):
+        if not conn.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :role)"), {"role": role}):
+            raise BoundaryError("Required database roles have not been provisioned.")
+    # Serialize approved migrations for this schema.
+    conn.execute(sa.text("SELECT pg_catalog.pg_advisory_xact_lock(763249102)"))
+
+
+def secure_migration(conn):
+    # All names below are fixed constants, not request or environment input.
+    conn.execute(sa.text("REVOKE ALL ON SCHEMA north_signal FROM PUBLIC, anon, authenticated, service_role, north_signal_app"))
+    conn.execute(sa.text("GRANT USAGE ON SCHEMA north_signal TO north_signal_app"))
+    for table in sorted(TABLES):
+        target = f"north_signal.{table}"
+        conn.execute(sa.text(f"REVOKE ALL ON TABLE {target} FROM PUBLIC, anon, authenticated, service_role, north_signal_app"))
+        conn.execute(sa.text(f"ALTER TABLE {target} ENABLE ROW LEVEL SECURITY"))
+        if table in GRANTS:
+            conn.execute(sa.text(f"DROP POLICY IF EXISTS north_signal_backend ON {target}"))
+            conn.execute(sa.text(f"CREATE POLICY north_signal_backend ON {target} FOR ALL TO north_signal_app USING (true) WITH CHECK (true)"))
+            conn.execute(sa.text(f"GRANT {GRANTS[table]} ON TABLE {target} TO north_signal_app"))
+    # Migration metadata stays owner-only. No client role may access any table.
+    for role in CLIENT_ROLES:
+        if conn.scalar(sa.text("SELECT pg_catalog.has_schema_privilege(:role, 'north_signal', 'USAGE')"), {"role": role}):
+            raise BoundaryError("Unexpected inherited client schema access.")
+        for table in TABLES:
+            if conn.scalar(sa.text("""
+                SELECT pg_catalog.has_table_privilege(:role, :table, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                   OR pg_catalog.has_any_column_privilege(:role, :table, 'SELECT,INSERT,UPDATE,REFERENCES')
+            """), {"role": role, "table": f"north_signal.{table}"}):
+                raise BoundaryError("Unexpected inherited client table access.")
