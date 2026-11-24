@@ -47,6 +47,8 @@ export async function setupPaperAccount(products) {
     const form = panel.querySelector("form");
     const emailField = form.elements.email;
     const signOut = panel.querySelector("#paper-sign-out");
+    const bridge = panel.querySelector("#paper-identity-bridge");
+    const apple = panel.querySelector("#paper-apple");
     const callback = new URLSearchParams(location.search).has("code") ||
         new URLSearchParams(location.hash.slice(1)).has("error_code");
     let client;
@@ -73,10 +75,48 @@ export async function setupPaperAccount(products) {
         panel.open = true;
         status.textContent = `Signed in as ${user.email}. Paper trades save to this account.`;
         document.querySelector("#paper-storage-note").textContent = "Your paper portfolios are saved to your account.";
+        if (bridge) {
+            bridge.hidden = false;
+            const password = bridge.querySelector("#bridge-password");
+            const result = bridge.querySelector("#bridge-status");
+            const link = bridge.querySelector("#bridge-link");
+            const login = bridge.querySelector("#bridge-login");
+            async function exchange(action) {
+                link.disabled = login.disabled = true;
+                const body = new URLSearchParams({ csrf: bridge.dataset.csrf });
+                if (action === "link") body.set("password", password.value);
+                password.value = "";
+                try {
+                    const { data, error } = await client.auth.getSession();
+                    if (error || !data.session || data.session.user.id !== user.id) throw new Error();
+                    const response = await fetch("/account/identity/" + action, {
+                        method: "POST", credentials: "same-origin",
+                        headers: { Authorization: "Bearer " + data.session.access_token },
+                        body, redirect: "error", cache: "no-store",
+                    });
+                    if (response.status !== 204) throw new Error();
+                    if (action === "sign-in") location.assign("/account");
+                    else result.textContent = "Identity linked. You can now open your research account.";
+                } catch {
+                    result.textContent = "Could not continue. Confirm both accounts are verified, use the matching email and password, or sign in again.";
+                } finally {
+                    link.disabled = login.disabled = false;
+                }
+            }
+            link.addEventListener("click", () => exchange("link"));
+            login.addEventListener("click", () => exchange("sign-in"));
+        }
         signOut.hidden = false;
         signOut.addEventListener("click", async () => {
             signOut.disabled = true;
             try {
+                if (bridge) {
+                    const response = await fetch("/logout", {
+                        method: "POST", credentials: "same-origin",
+                        body: new URLSearchParams({ csrf: bridge.dataset.csrf }),
+                    });
+                    if (!response.ok) throw new Error();
+                }
                 const { error } = await client.auth.signOut({ scope: "local" });
                 if (error) throw error;
                 location.reload();
@@ -88,6 +128,21 @@ export async function setupPaperAccount(products) {
         return cloudPortfolios(client, user.id, products);
     }
 
+    if (apple) {
+        apple.hidden = false;
+        apple.addEventListener("click", async () => {
+            apple.disabled = true;
+            try {
+                const { error } = await client.auth.signInWithOAuth({
+                    provider: "apple", options: { redirectTo: location.origin + "/paper" },
+                });
+                if (error) throw error;
+            } catch {
+                status.textContent = "Apple sign-in is unavailable. Try email sign-in.";
+                apple.disabled = false;
+            }
+        });
+    }
     form.hidden = false;
     if (callback) {
         panel.open = true;
