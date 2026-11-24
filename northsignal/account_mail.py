@@ -1,4 +1,4 @@
-"""Queue short-lived account codes. SMTP is an explicit server-side integration."""
+"""Queue short-lived account codes. Hosted delivery is explicitly enabled."""
 
 import base64
 import hashlib
@@ -15,6 +15,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import click
+import requests
 import sqlalchemy as sa
 from flask import current_app
 
@@ -44,6 +45,11 @@ def configured():
                 and cfg["SMTP_HOST"]
                 and single_mailbox(cfg["MAIL_FROM"])
                 and cfg["SMTP_SECURITY"] in {"starttls", "ssl"}
+            )
+            or (
+                cfg["MAIL_MODE"] == "mailersend"
+                and single_mailbox(cfg["MAIL_FROM"])
+                and bool(cfg["MAILERSEND_API_TOKEN"])
             )
         )
     )
@@ -121,6 +127,36 @@ def redeem(email, purpose, supplied, updates, *, account_id=None):
         return True
 
 
+def deliver_mailersend(msg, email):
+    """Submit one account message; accepted is not proof of inbox delivery."""
+    cfg = current_app.config
+    # Fixed HTTPS endpoint; never forward a bearer token through redirects.
+    try:
+        response = requests.post(
+            "https://api.mailersend.com/v1/email",
+            headers={
+                "Authorization": "Bearer " + cfg["MAILERSEND_API_TOKEN"],
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": {"email": cfg["MAIL_FROM"], "name": "North Signal AI Analytics"},
+                "to": [{"email": email}],
+                "subject": str(msg["Subject"]),
+                "text": msg.get_content(),
+            },
+            timeout=(5, 10),
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        # Do not expose provider response text, request headers or message contents.
+        raise OSError("Account email API request failed.") from None
+    # MailerSend may return 202 without an ID when all recipients are suppressed.
+    # A paused message with an ID is already queued; do not submit it again.
+    if response.status_code != 202 or not response.headers.get("x-message-id", "").strip():
+        raise OSError("Account email API did not acknowledge a queued message.")
+
+
 def deliver_message(job, email):
     cfg = current_app.config
     verify = job["purpose"] == "verify"
@@ -145,6 +181,9 @@ def deliver_message(job, email):
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
             temp.write(msg.as_bytes())
         os.replace(temp.name, directory / (job["id"] + ".eml"))
+        return
+    if cfg["MAIL_MODE"] == "mailersend":
+        deliver_mailersend(msg, email)
         return
     tls = ssl.create_default_context()
     if cfg["SMTP_SECURITY"] == "ssl":

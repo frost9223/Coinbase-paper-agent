@@ -71,6 +71,14 @@ python -m flask --app web deliver-account-mail --watch
 
 A one-shot invocation without `--watch` processes up to 20 eligible messages. The worker retries temporary delivery failures after two minutes while a code is valid. If a delivery acknowledgment is lost, a retry may deliver the same code twice. Codes and recipient addresses are excluded from worker failure logs. Create and run a hosted worker only after approving its provider, cost and credentials.
 
+### Optional MailerSend HTTPS account mail
+
+For an explicitly approved provider test, use `NORTH_MAIL_MODE=mailersend`, `NORTH_MAIL_FROM` (a sender on the provider-approved domain) and `MAILERSEND_API_TOKEN` (send-email permission, supplied directly through the authorized secret store). Keep the default `off` until approval. Codespaces secrets do not automatically transfer to Render. Never paste tokens into source, logs or the UI. SMTP and local mailbox modes remain available; the API mode does not use SMTP settings.
+
+The worker posts one plaintext account message to the fixed MailerSend HTTPS endpoint with TLS verification, a bounded timeout and redirects disabled. HTTP 202 with a nonempty message ID means the provider accepted the request, not that the recipient received it. A 202 without a message ID (for example, a suppressed recipient) or a network/HTTP failure leaves the job eligible for the existing retry policy. A paused message with an ID is already queued and is not resubmitted. The same code is reused on retry. No provider response body, token, recipient or code is emitted by the failure logger. Do not enable HTTP wire/debug logging in hosted environments.
+
+Before hosted testing, verify a persistent migrated account database, a stable shared signing key, approved recipient/sender restrictions and a supported worker execution method on the existing plan. Both web and worker must share the same database and signing key. No new worker, database, plan upgrade or production configuration is authorized by this change. An API test accepting a message must be followed by confirmation of actual inbox delivery and account verification/reset; do not treat a provider acknowledgment or mocked tests as live acceptance.
+
 ## Subscription and AI integrations
 
 **Stripe sandbox.** `northsignal/billing.py` implements hosted subscription Checkout, the customer portal and a signed webhook endpoint. Real charges are disabled in this build. For an approved sandbox integration test, configure `NORTH_STRIPE_TEST=1`, the test secret key, the endpoint signing secret, a test monthly USD Price, and the canonical public origin. Set `PREMIUM_MONTHLY_CENTS` to the Price's unit amount. Checkout verifies the currency, amount, monthly interval and test mode server-side. Configure a sandbox portal that supports cancellation. The account page links to the portal after the first checkout.
