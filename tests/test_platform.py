@@ -614,6 +614,97 @@ class PlatformTests(PlatformCase):
         self.assertEqual(len(list(app.config["MAIL_DIRECTORY"].glob("*.eml"))), 1)
 
 
+    def test_mailersend_requires_explicit_configuration(self):
+        with app.app_context(), patch.dict(
+            app.config, MAIL_MODE="mailersend", MAIL_FROM="sender@example.invalid",
+            MAILERSEND_API_TOKEN="",
+        ), patch("northsignal.account_mail.requests.post") as post:
+            self.assertFalse(account_mail.configured())
+            with self.assertRaises(ValueError):
+                account_mail.deliver_batch()
+            app.config["MAILERSEND_API_TOKEN"] = "mock-token"
+            self.assertTrue(account_mail.configured())
+            app.config["MAIL_FROM"] = "invalid"
+            self.assertFalse(account_mail.configured())
+            app.config["MAIL_FROM"] = "sender@example.invalid"
+            app.config["SECRET_KEY"] = None
+            self.assertFalse(account_mail.configured())
+            post.assert_not_called()
+
+    def test_mailersend_queues_verification_and_recovery_via_api(self):
+        self.register()
+        with app.app_context(), patch.dict(
+            app.config, MAIL_MODE="mailersend", MAIL_FROM="sender@example.invalid",
+            MAILERSEND_API_TOKEN="mock-token",
+        ), patch("northsignal.account_mail.requests.post") as post, patch(
+            "northsignal.account_mail.smtplib.SMTP"
+        ) as smtp:
+            post.return_value.status_code = 202
+            post.return_value.headers = {"x-message-id": "mock-message-id"}
+            with self.db.connect() as conn:
+                job = conn.execute(sa.select(jobs)).mappings().one()
+            expected = account_mail.code_for(job)
+            self.assertEqual(account_mail.deliver_batch(), 1)
+            url = post.call_args.args[0]
+            kw = post.call_args.kwargs
+            self.assertEqual(url, "https://api.mailersend.com/v1/email")
+            self.assertEqual(kw["headers"]["Authorization"], "Bearer mock-token")
+            self.assertFalse(kw["allow_redirects"])
+            self.assertEqual(kw["timeout"], (5, 10))
+            self.assertEqual(kw["json"]["from"]["email"], "sender@example.invalid")
+            self.assertEqual(kw["json"]["to"], [{"email": "qa@example.invalid"}])
+            self.assertEqual(kw["json"]["subject"], "Verify your North Signal email")
+            code = re.search(r"code is ([A-Z2-7-]+)", kw["json"]["text"]).group(1)
+            self.assertEqual(code.replace("-", ""), expected)
+            with self.db.connect() as conn:
+                self.assertTrue(conn.scalar(sa.select(jobs.c.sent)))
+            self.assertEqual(account_mail.deliver_batch(), 0)
+            post.assert_called_once()
+            # Recovery uses the same transport and a different purpose/code.
+            with self.db.begin() as conn:
+                account_mail.queue(conn, "qa@example.invalid", "reset")
+            self.assertEqual(account_mail.deliver_batch(), 1)
+            payload = post.call_args.kwargs["json"]
+            self.assertEqual(payload["subject"], "Reset your North Signal password")
+            self.assertIn("20 minutes", payload["text"])
+            reset_code = re.search(r"code is ([A-Z2-7-]+)", payload["text"]).group(1)
+            self.assertNotEqual(reset_code, code)
+            smtp.assert_not_called()
+
+    def test_mailersend_rejections_and_timeout_retry_same_code(self):
+        self.register()
+        with app.app_context(), patch.dict(
+            app.config, MAIL_MODE="mailersend", MAIL_FROM="sender@example.invalid",
+            MAILERSEND_API_TOKEN="mock-token",
+        ), patch("northsignal.account_mail.requests.post") as post:
+            original_text = None
+            for status in (301, 401, 422, 429, 500, 202, None):
+                with self.subTest(status=status):
+                    post.side_effect = requests.Timeout("mock sensitive detail") if status is None else None
+                    post.return_value.status_code = status
+                    post.return_value.headers = {}  # Includes 202 with all recipients suppressed.
+                    with self.assertLogs(app.logger, level="WARNING") as captured:
+                        self.assertEqual(account_mail.deliver_batch(), 0)
+                    self.assertNotIn("mock-token", str(captured.output))
+                    self.assertNotIn("qa@example.invalid", str(captured.output))
+                    self.assertNotIn("mock sensitive detail", str(captured.output))
+                    body = post.call_args.kwargs["json"]["text"]
+                    if original_text is None:
+                        original_text = body
+                    self.assertEqual(body, original_text)
+                    with self.db.begin() as conn:
+                        job = conn.execute(sa.select(jobs)).mappings().one()
+                        self.assertFalse(job["sent"])
+                        self.assertGreater(job["available_at"], time.time())
+                        conn.execute(jobs.update().values(available_at=0))
+            post.side_effect = None
+            post.return_value.status_code = 202
+            post.return_value.headers = {"x-message-id": "mock-id", "x-send-paused": "true"}
+            self.assertEqual(account_mail.deliver_batch(), 1)
+            self.assertEqual(post.call_args.kwargs["json"]["text"], original_text)
+            self.assertEqual(account_mail.deliver_batch(), 0)
+
+
 class MigrationTests(PlatformCase):
     start_revision = "0001_accounts"
 
