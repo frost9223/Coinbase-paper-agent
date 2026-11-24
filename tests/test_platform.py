@@ -765,6 +765,18 @@ class IdentityTests(PlatformCase):
         self.assertEqual(self.exchange("sign-in", csrf=False).status_code, 400)
         self.get.assert_not_called()
 
+    def test_paper_identity_and_apple_controls_are_opt_in(self):
+        with patch.dict(os.environ, SUPABASE_URL=self.origin, SUPABASE_PUBLISHABLE_KEY="sb_publishable_fixture"):
+            app.config["IDENTITY_BRIDGE"] = False
+            self.assertNotIn(b'id="paper-identity-bridge"', self.c.get("/paper").data)
+            app.config["IDENTITY_BRIDGE"] = True
+            app.config["IDENTITY_APPLE"] = False
+            self.assertIn(b'id="paper-identity-bridge"', self.c.get("/paper").data)
+            self.assertNotIn(b'id="paper-apple"', self.c.get("/paper").data)
+            app.config["IDENTITY_APPLE"] = True
+            self.assertIn(b'id="paper-apple"', self.c.get("/paper").data)
+        self.get.assert_not_called()
+
     def test_invalid_tokens_and_identity_service_fail_closed(self):
         for changes in (
             {"iss": "https://wrong.example/auth/v1"},
