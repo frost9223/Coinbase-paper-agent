@@ -1,5 +1,6 @@
 """Exercise the real UI with a disposable database and browser profile."""
 
+import csv
 import importlib.util
 import json
 import logging
@@ -9,9 +10,11 @@ import secrets
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
@@ -187,6 +190,31 @@ def run(tmp):
                     )
                     if path == "/" and width == 1440 and os.getenv("NORTH_SCREENSHOT"):
                         page.screenshot(path=os.environ["NORTH_SCREENSHOT"])
+            # Exercise the actual server-side backtest and CSV download without Coinbase.
+            from northsignal import analytics
+
+            report = analytics.snapshot("sample", "BTC-USD", 120, analytics.SAMPLE_END)
+            with patch("backtest.historical_prices", return_value=report["bars"]) as candles:
+                page.goto(origin + "/backtest")
+                page.locator("#test-product").select_option("BTC-USD")
+                page.locator("#test-interval").select_option("60")
+                page.locator("#test-window").select_option("120")
+                page.locator("#test-end").fill(
+                    datetime.fromtimestamp(analytics.SAMPLE_END, UTC).strftime("%Y-%m-%dT%H:%M")
+                )
+                page.locator("#test-budget").fill("100")
+                page.get_by_role("button", name="Run backtest").click()
+                expect(page.locator("#fills-heading")).to_be_visible()
+                with page.expect_download() as fills_download:
+                    page.get_by_role("link", name="Download fills CSV").click()
+                with fills_download.value.path().open(newline="", encoding="utf-8") as exported:
+                    rows = list(csv.DictReader(exported))
+                assert rows, "Expected fills from the synthetic replay"
+                assert all(row["product"] == "BTC-USD" for row in rows)
+                assert all(row["side"] in ("BUY", "SELL") for row in rows)
+                assert all(row["candle_minutes"] == "1" for row in rows)
+                candles.assert_called_once_with("BTC-USD", analytics.SAMPLE_END, 120, "60", 20)
+
             page.goto(origin + "/strategy-lab")
             page.get_by_label("Trading pair").select_option("ETH-USD")
             page.get_by_label("Window", exact=True).select_option("60")
@@ -205,7 +233,7 @@ def run(tmp):
         thread.join()
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
-        "account isolation, strategy filters, chart controls and three viewport widths."
+        "account isolation, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 
 
