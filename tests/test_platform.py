@@ -1,0 +1,651 @@
+"""Offline regression checks. The default database is a disposable SQLite file."""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import tempfile
+import time
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import requests
+import sqlalchemy as sa
+import stripe
+from werkzeug.security import check_password_hash
+
+from backtest import simulate
+from northsignal import account_mail, analytics
+from northsignal.db import account_mail as jobs
+from northsignal.db import accounts, events, migrate, reserve
+from web import app
+
+
+class PlatformCase(unittest.TestCase):
+    start_revision = "head"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        config = patch.dict(
+            app.config,
+            TESTING=True,
+            MAIL_MODE="local",
+            MAIL_DIRECTORY=Path(self.tmp.name) / "mailbox",
+            SECRET_KEY="test-session-key" * 3,
+            SESSION_COOKIE_SECURE=False,
+            BILLING_TEST_ENABLED=False,
+            AI_ENABLED=False,
+            OPENAI_KEY="",
+            OPENAI_MODEL="",
+        )
+        env = patch.dict(os.environ, SUPABASE_URL="", SUPABASE_PUBLISHABLE_KEY="")
+        env.start()
+        self.addCleanup(env.stop)
+        config.start()
+        self.addCleanup(config.stop)
+        pg = os.environ.get("NORTH_TEST_PG_URL")
+        if pg:
+            url = sa.engine.make_url(pg)
+            self.assertIn(url.host, ("localhost", "127.0.0.1"))
+            schema = "north_test_" + uuid.uuid4().hex
+            admin = sa.create_engine(url)
+            with admin.begin() as conn:
+                conn.execute(sa.schema.CreateSchema(schema))
+
+            def remove_schema():
+                with admin.begin() as conn:
+                    conn.execute(sa.schema.DropSchema(schema, cascade=True))
+                admin.dispose()
+
+            self.addCleanup(remove_schema)
+            self.db = sa.create_engine(url, connect_args={"options": "-c search_path=" + schema})
+        else:
+            self.db = sa.create_engine(f"sqlite:///{Path(self.tmp.name) / 'qa.sqlite3'}")
+        self.addCleanup(self.db.dispose)
+        migrate(self.db, self.start_revision)
+        ext = patch.dict(app.extensions, north_db=self.db)
+        ext.start()
+        self.addCleanup(ext.stop)
+        self.c = app.test_client()
+
+    def csrf(self, path):
+        page = self.c.get(path)
+        self.assertEqual(page.status_code, 200)
+        return re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+
+    def register(self):
+        email = "QA@Example.invalid"
+        res = self.c.post(
+            "/register",
+            data=dict(email=email, password="a local test passphrase", csrf=self.csrf("/register")),
+        )
+        self.assertEqual(res.status_code, 303)
+        with self.db.connect() as conn:
+            return conn.execute(sa.select(accounts)).mappings().one()
+
+    def preview(self):
+        account = self.register()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(preview_until=int(time.time()) + 600))
+        return account
+
+    def mail_code(self, subject):
+        path = app.config["MAIL_DIRECTORY"]
+        with app.app_context():
+            account_mail.deliver_batch()
+        for item in sorted(path.glob("*.eml"), key=lambda f: f.stat().st_mtime_ns, reverse=True):
+            content = item.read_text()
+            if subject in content:
+                return re.search(r"code is ([A-Z2-7-]+)", content).group(1)
+        self.fail("Missing local fixture message")
+
+    def verify_email(self):
+        code = self.mail_code("Subject: Verify")
+        res = self.c.post("/account/email/verify", data={"csrf": self.csrf("/account"), "code": code})
+        self.assertEqual(res.status_code, 303)
+
+    def sandbox(self):
+        app.config.update(
+            BILLING_TEST_ENABLED=True,
+            STRIPE_KEY="sk_test_fixture",
+            STRIPE_SIGNING_SECRET="whsec_fixture",
+            STRIPE_PRICE="price_fixture",
+            PUBLIC_ORIGIN="http://localhost:5000",
+        )
+        api = MagicMock()
+        mock = patch("northsignal.billing.service", return_value=api)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return api
+
+    def send_event(self, event_id, kind="customer.subscription.updated", live=False, valid=True):
+        stamp = int(time.time())
+        payload = json.dumps(
+            {
+                "id": event_id,
+                "object": "event",
+                "type": kind,
+                "livemode": live,
+                "created": stamp,
+                "data": {"object": {"customer": "cus_qa"}},
+            }
+        ).encode()
+        digest = hmac.new(
+            b"whsec_fixture", str(stamp).encode() + b"." + payload, hashlib.sha256
+        ).hexdigest()
+        return self.c.post(
+            "/billing/webhook",
+            data=payload,
+            content_type="application/json",
+            headers={"Stripe-Signature": f"t={stamp},v1={digest if valid else 'invalid'}"},
+        )
+
+
+class PlatformTests(PlatformCase):
+    def test_public_pages_and_legacy_entry_points(self):
+        for path in ("/", "/pricing", "/analytics", "/strategy-lab", "/paper", "/backtest", "/health"):
+            self.assertEqual(self.c.get(path).status_code, 200, path)
+        self.assertIn(b"backup-export", self.c.get("/paper").data)
+        self.assertIn(b'href="/paper"', self.c.get("/backtest").data)
+        for path in ("/market/FAKE", "/signal/FAKE", "/quote/FAKE"):
+            self.assertEqual(self.c.get(path).status_code, 400)
+        for path in ("/order", "/live", "/trade"):
+            self.assertEqual(self.c.post(path).status_code, 404)
+
+    def test_schema_is_repeatable(self):
+        migrate(self.db)
+        self.assertEqual(
+            set(sa.inspect(self.db).get_table_names()),
+            {"alembic_version", "accounts", "billing_events", "usage_windows", "account_mail"},
+        )
+
+    def test_accounts_disabled_without_key(self):
+        app.config["SECRET_KEY"] = None
+        self.assertEqual(self.c.get("/register").status_code, 503)
+        self.assertEqual(self.c.get("/paper").status_code, 200)
+
+    def test_authentication_csrf_and_session_rotation(self):
+        fields = dict(email="qa@example.invalid", password="a local test passphrase")
+        self.assertEqual(self.c.post("/register", data=fields).status_code, 400)
+        previous = self.csrf("/register")
+        a = self.register()
+        self.assertEqual(a["email"], fields["email"])
+        self.assertTrue(check_password_hash(a["password_hash"], fields["password"]))
+        self.assertEqual(self.c.post("/logout", data={"csrf": previous}).status_code, 400)
+        cookie = self.c.get_cookie("north_session")
+        self.assertTrue(cookie.http_only)
+        self.assertEqual(cookie.same_site, "Lax")
+        token = self.csrf("/account")
+        self.assertEqual(self.c.post("/logout", data={"csrf": token}).status_code, 303)
+        self.assertEqual(self.c.get("/account").status_code, 302)
+        token = self.csrf("/login")
+        self.assertEqual(
+            self.c.post("/login", data={**fields, "password": "wrong", "csrf": token}).status_code, 401
+        )
+        self.assertEqual(self.c.post("/login", data={**fields, "csrf": token}).status_code, 303)
+
+    def test_registration_validation_and_duplicate(self):
+        self.register()
+        token = self.csrf("/account")
+        for email, password, status in (
+            ("bad", "long enough password", 400),
+            ("test@example.invalid", "short", 400),
+            ("qa@example.invalid", "long enough password", 409),
+        ):
+            res = self.c.post("/register", data=dict(email=email, password=password, csrf=token))
+            self.assertEqual(res.status_code, status)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(accounts)), 1)
+
+    def test_concurrent_quota_reservations(self):
+        def attempt(_):
+            with app.app_context():
+                return reserve("test", 4, 600)
+
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            self.assertEqual(sum(workers.map(attempt, range(16))), 4)
+
+    def test_source_and_server_side_entitlements(self):
+        with patch("northsignal.analytics.historical_prices") as fetch:
+            for path in ("/analytics", "/strategy-lab"):
+                self.assertEqual(self.c.get(path + "?source=coinbase&premium=1").status_code, 403)
+            self.assertEqual(self.c.post("/analytics/explain").status_code, 403)
+            self.register()
+            self.assertEqual(self.c.get("/analytics?source=coinbase").status_code, 403)
+            fetch.assert_not_called()
+        self.assertEqual(self.c.get("/analytics?source=unknown").status_code, 400)
+        self.assertEqual(self.c.get("/strategy-lab?window=5").status_code, 400)
+        self.assertEqual(self.c.get("/analytics?product=SOL-USD").status_code, 400)
+
+    def test_historical_data_errors_are_explicit(self):
+        self.preview()
+        with patch("northsignal.analytics.historical_prices", side_effect=OSError):
+            res = self.c.get("/analytics?source=coinbase")
+            self.assertEqual(res.status_code, 503)
+            self.assertIn(b"Retry", res.data)
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(preview_until=1))
+        self.assertEqual(self.c.get("/analytics?source=coinbase").status_code, 403)
+
+    def test_quant_metrics_and_missing_observations(self):
+        bars = ((0, 100, 100), (60, 100, 120), (180, 120, 90), (240, 90, 99))
+        data = tuple((t, Decimal(o), Decimal(c)) for t, o, c in bars)
+        with patch("northsignal.analytics.historical_prices", return_value=data):
+            r = analytics.snapshot("coinbase", "BTC-USD", 60, 3600)
+        self.assertEqual(r["available"], 4)
+        self.assertEqual(r["change"], -1)
+        self.assertEqual(r["drawdown"], 25)
+        self.assertAlmostEqual(r["volatility"], 7.071067812)
+        with patch("northsignal.analytics.historical_prices", return_value=data[:1]):
+            with self.assertRaises(ValueError):
+                analytics.snapshot("coinbase", "BTC-USD", 60, 3600)
+
+    def test_lab_matches_existing_engine_and_backtest_form(self):
+        report = analytics.snapshot("sample", "BTC-USD", 120, analytics.SAMPLE_END)
+        rows = analytics.compare(report)
+        for row, (fast, slow) in zip(rows, analytics.PERIODS):
+            ref = simulate(report["bars"], report["start"], budget=Decimal("100"), fast=fast, slow=slow)
+            self.assertEqual((row["equity"], row["drawdown"]), (ref["equity"], ref["drawdown"]))
+        self.assertEqual(rows[-1]["equity"], ref["hold_equity"])
+        with (
+            patch("backtest.time.time", return_value=analytics.SAMPLE_END + 60),
+            patch("backtest.historical_prices", return_value=report["bars"]),
+        ):
+            response = self.c.post("/backtest", data={"window": "120", "budget": "100"})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"Download fills CSV", response.data)
+
+    def test_disabled_and_wrong_mode_billing(self):
+        for path in ("/billing/checkout", "/billing/webhook", "/billing/portal"):
+            self.assertEqual(self.c.post(path).status_code, 503)
+        api = self.sandbox()
+        app.config["STRIPE_KEY"] = "sk_live_fixture"
+        self.assertEqual(self.c.post("/billing/checkout").status_code, 503)
+        api.customers.create.assert_not_called()
+
+    def test_checkout_validation_reuse_and_ownership(self):
+        self.register()
+        self.verify_email()
+        api = self.sandbox()
+        token = self.csrf("/account")
+        api.prices.retrieve.return_value = {
+            "id": "price_fixture",
+            "active": True,
+            "livemode": False,
+            "currency": "usd",
+            "unit_amount": 100,
+            "recurring": {"interval": "month", "interval_count": 1, "usage_type": "licensed"},
+        }
+        self.assertEqual(self.c.post("/billing/checkout", data={"csrf": token}).status_code, 503)
+        api.checkout.sessions.create.assert_not_called()
+        api.prices.retrieve.return_value["unit_amount"] = 1299
+        api.customers.create.return_value = {"id": "cus_qa"}
+        checkout = {"id": "cs_test_qa", "url": "https://checkout.stripe.com/test", "status": "open"}
+        api.checkout.sessions.create.return_value = checkout
+        api.checkout.sessions.retrieve.return_value = {
+            **checkout,
+            "line_items": {"data": [{"price": {"id": "price_fixture"}}]},
+        }
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = []
+        for _ in range(2):
+            res = self.c.post(
+                "/billing/checkout",
+                data={"csrf": token, "customer": "cus_unrelated", "price": "ignored"},
+            )
+            self.assertEqual(res.status_code, 303)
+        self.assertEqual(api.checkout.sessions.create.call_count, 1)
+        self.assertEqual(api.checkout.sessions.create.call_args.args[0]["customer"], "cus_qa")
+        self.assertEqual(self.c.get("/analytics?source=coinbase").status_code, 403)
+        api.billing_portal.sessions.create.return_value = {"url": "https://billing.stripe.com/test"}
+        self.assertEqual(
+            self.c.post("/billing/portal", data={"csrf": token, "customer": "wrong"}).status_code, 303
+        )
+        self.assertEqual(api.billing_portal.sessions.create.call_args.args[0]["customer"], "cus_qa")
+
+    def test_signed_events_retries_order_and_revocation(self):
+        self.register()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(stripe_customer="cus_qa"))
+        api = self.sandbox()
+        self.assertEqual(self.send_event("evt_bad", valid=False).status_code, 400)
+        self.assertEqual(self.send_event("evt_live", live=True).status_code, 400)
+        until = int(time.time()) + 3600
+        sub = {
+            "status": "active",
+            "customer": "cus_qa",
+            "livemode": False,
+            "items": {"data": [{"price": {"id": "price_fixture"}, "current_period_end": until}]},
+        }
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = [sub]
+        self.assertEqual(self.send_event("evt_new").status_code, 204)
+        self.assertEqual(self.send_event("evt_new").status_code, 204)
+        self.assertEqual(api.subscriptions.list.call_count, 1)
+        self.assertIn(b"Premium", self.c.get("/account").data)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(accounts.c.premium_until)), until)
+        sub["status"] = "canceled"
+        for event_id in ("evt_cancel", "evt_older"):
+            self.assertEqual(self.send_event(event_id).status_code, 204)
+        self.assertEqual(self.c.get("/analytics?source=coinbase").status_code, 403)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(events)), 3)
+
+    def test_webhook_retry_recovers_after_provider_failure(self):
+        self.register()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(stripe_customer="cus_qa"))
+        api = self.sandbox()
+        api.subscriptions.list.side_effect = stripe.APIConnectionError("offline")
+        self.assertEqual(self.send_event("evt_retry").status_code, 503)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(events)), 0)
+        api.subscriptions.list.side_effect = None
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = []
+        self.assertEqual(self.send_event("evt_retry").status_code, 204)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(events)), 1)
+
+    def test_price_change_preserves_existing_subscription_and_replaces_old_checkout(self):
+        self.register()
+        self.verify_email()
+        with self.db.begin() as conn:
+            conn.execute(
+                accounts.update().values(stripe_customer="cus_qa", checkout_session="cs_test_old")
+            )
+        api = self.sandbox()
+        app.config["STRIPE_PREVIOUS_PRICES"] = ("price_previous",)
+        api.prices.retrieve.return_value = {
+            "id": "price_fixture",
+            "active": True,
+            "livemode": False,
+            "currency": "usd",
+            "unit_amount": 1299,
+            "recurring": {"interval": "month", "interval_count": 1, "usage_type": "licensed"},
+        }
+        token = self.csrf("/account")
+        until = int(time.time()) + 3600
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = [
+            {
+                "livemode": False,
+                "customer": "cus_qa",
+                "status": "active",
+                "items": {"data": [{"price": {"id": "price_previous"}, "current_period_end": until}]},
+            }
+        ]
+        res = self.c.post("/billing/checkout", data={"csrf": token})
+        self.assertEqual(res.location, "/account")
+        api.checkout.sessions.create.assert_not_called()
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(accounts.c.premium_until)), until)
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = []
+        api.checkout.sessions.retrieve.return_value = {
+            "status": "open",
+            "line_items": {"data": [{"price": {"id": "price_previous"}}]},
+        }
+        api.checkout.sessions.create.return_value = {
+            "id": "cs_test_new",
+            "url": "https://checkout.stripe.com/test",
+        }
+        self.assertEqual(self.c.post("/billing/checkout", data={"csrf": token}).status_code, 303)
+        api.checkout.sessions.expire.assert_called_once_with("cs_test_old")
+        self.assertEqual(
+            api.checkout.sessions.create.call_args.args[0]["line_items"],
+            [{"price": "price_fixture", "quantity": 1}],
+        )
+
+    def test_ai_request_is_opt_in_limited_and_falls_back(self):
+        self.preview()
+        token = self.csrf("/account")
+        data = dict(csrf=token, source="sample", end=analytics.SAMPLE_END)
+        with patch("northsignal.ai.requests.post") as provider:
+            self.assertEqual(self.c.post("/analytics/explain", data=data).status_code, 503)
+            provider.assert_not_called()
+            app.config.update(AI_ENABLED=True, OPENAI_MODEL="test-model", OPENAI_KEY="fixture-key")
+            self.assertEqual(
+                self.c.post("/analytics/explain", data={**data, "csrf": "wrong"}).status_code, 400
+            )
+            self.assertEqual(
+                self.c.post("/analytics/explain", data={**data, "end": 1}).status_code, 400
+            )
+            provider.return_value.json.return_value = {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {"type": "output_text", "text": "These are synthetic observations."}
+                        ],
+                    }
+                ],
+            }
+            r = self.c.post("/analytics/explain", data=data)
+            self.assertEqual(r.status_code, 200)
+            self.assertIn(b"These are synthetic observations.", r.data)
+            payload = provider.call_args.kwargs["json"]
+            self.assertFalse(payload["store"])
+            self.assertNotIn("example.invalid", payload["input"])
+            provider.side_effect = requests.Timeout()
+            for _ in range(4):
+                res = self.c.post("/analytics/explain", data=data)
+                self.assertEqual(res.status_code, 503)
+                self.assertIn(b"Reading this window", res.data)
+            self.assertEqual(self.c.post("/analytics/explain", data=data).status_code, 429)
+            self.assertEqual(provider.call_count, 5)
+
+    def test_verification_checkout_and_delivery(self):
+        self.register()
+        api = self.sandbox()
+        token = self.csrf("/account")
+        self.assertEqual(self.c.post("/billing/checkout", data={"csrf": token}).status_code, 403)
+        api.prices.retrieve.assert_not_called()
+        code = self.mail_code("Subject: Verify")
+        with self.db.connect() as conn:
+            job = conn.execute(sa.select(jobs)).mappings().one()
+            self.assertTrue(job["sent"])
+            self.assertNotIn(code.replace("-", ""), str(job))
+        self.assertNotIn(code.encode(), self.c.get("/account").data)
+        self.assertEqual(self.c.post("/account/email/verify", data={"code": code}).status_code, 400)
+        self.verify_email()
+        self.assertIn(b"Email verified.", self.c.get("/account").data)
+        with self.db.connect() as conn:
+            self.assertIsNotNone(conn.scalar(sa.select(accounts.c.verified_at)))
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(jobs)), 0)
+
+    def test_recovery_rotates_sessions_and_rejects_code_reuse(self):
+        self.register()
+        old_cookie = self.c.get_cookie("north_session").value
+        email = "qa@example.invalid"
+        token = self.csrf("/forgot-password")
+        self.assertEqual(
+            self.c.post("/forgot-password", data={"email": email, "csrf": token}).status_code, 200
+        )
+        code = self.mail_code("Subject: Reset")
+        self.assertEqual(
+            self.c.post("/account/email/verify", data={"code": code, "csrf": token}).status_code, 400
+        )
+        data = dict(csrf=token, email=email, code=code, password="new test passphrase")
+        self.assertEqual(
+            self.c.post("/reset-password", data={**data, "password": "short"}).status_code, 400
+        )
+        self.assertEqual(self.c.post("/reset-password", data=data).status_code, 200)
+        other = app.test_client()
+        other.set_cookie("north_session", old_cookie)
+        self.assertEqual(other.get("/account").status_code, 302)
+        self.assertEqual(self.c.get("/account").status_code, 302)
+        data["csrf"] = self.csrf("/reset-password")
+        self.assertEqual(self.c.post("/reset-password", data=data).status_code, 400)
+        data["csrf"] = self.csrf("/login")
+        self.assertEqual(
+            self.c.post("/login", data={**data, "password": "a local test passphrase"}).status_code, 401
+        )
+        self.assertEqual(self.c.post("/login", data=data).status_code, 303)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(accounts.c.session_version)), 1)
+            self.assertTrue(conn.scalar(sa.select(accounts.c.verified_at)))
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(jobs)), 0)
+
+    def test_recovery_privacy_expiry_and_request_throttle(self):
+        self.register()
+        token = self.csrf("/forgot-password")
+
+        def ask(email):
+            return self.c.post("/forgot-password", data={"email": email, "csrf": token})
+
+        for email in ["missing@example.invalid"] + ["qa@example.invalid"] * 8:
+            result = ask(email)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn(b"If an account matches", result.data)
+        with self.db.begin() as conn:
+            scope = jobs.c.purpose == "reset"
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(jobs).where(scope)), 3)
+        code = self.mail_code("Subject: Reset")
+        with self.db.begin() as conn:
+            conn.execute(jobs.update().where(scope).values(expires_at=1))
+        self.assertEqual(
+            self.c.post(
+                "/reset-password",
+                data=dict(
+                    email="qa@example.invalid", code=code, csrf=token, password="never applied password"
+                ),
+            ).status_code,
+            400,
+        )
+
+    def test_concurrent_recovery_accepts_one_redemption(self):
+        self.register()
+        self.c.post(
+            "/forgot-password",
+            data={"email": "qa@example.invalid", "csrf": self.csrf("/forgot-password")},
+        )
+        code = self.mail_code("Subject: Reset")
+
+        def attempt(_):
+            with app.app_context():
+                return account_mail.redeem(
+                    "qa@example.invalid",
+                    "reset",
+                    code,
+                    {"session_version": accounts.c.session_version + 1},
+                )
+
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            self.assertEqual(sum(workers.map(attempt, range(3))), 1)
+
+    def test_mail_worker_retries_without_replacing_code(self):
+        self.register()
+        with app.app_context(), patch("northsignal.account_mail.deliver_message", side_effect=OSError):
+            self.assertEqual(account_mail.deliver_batch(), 0)
+        with self.db.begin() as conn:
+            job = conn.execute(sa.select(jobs)).mappings().one()
+            self.assertFalse(job["sent"])
+            self.assertGreater(job["available_at"], time.time())
+            conn.execute(jobs.update().values(available_at=0))
+        with app.app_context():
+            expected = account_mail.code_for(job)
+        self.assertEqual(self.mail_code("Subject: Verify").replace("-", ""), expected)
+        with app.app_context():
+            self.assertEqual(account_mail.deliver_batch(), 0)
+
+    def test_ai_rejects_coinbase_data_before_fetch_or_provider_call(self):
+        self.preview()
+        app.config.update(AI_ENABLED=True, OPENAI_MODEL="test", OPENAI_KEY="fixture")
+        with (
+            patch("northsignal.research.analytics.snapshot") as snapshot,
+            patch("northsignal.ai.requests.post") as provider,
+        ):
+            res = self.c.post(
+                "/analytics/explain", data={"source": "coinbase", "csrf": self.csrf("/account")}
+            )
+            self.assertEqual(res.status_code, 403)
+            snapshot.assert_not_called()
+            provider.assert_not_called()
+
+    def test_code_is_bound_to_account_and_resend_keeps_earlier_code_valid(self):
+        self.register()
+        first = self.mail_code("Subject: Verify")
+        token = self.csrf("/account")
+        self.assertEqual(self.c.post("/account/email/resend", data={"csrf": token}).status_code, 200)
+        second = self.mail_code("Subject: Verify")
+        self.assertNotEqual(first, second)
+        other = app.test_client()
+        res = other.get("/register")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', res.data).group(1).decode()
+        self.assertEqual(
+            other.post(
+                "/register",
+                data={
+                    "email": "other@example.invalid",
+                    "password": "a second test phrase",
+                    "csrf": csrf,
+                },
+            ).status_code,
+            303,
+        )
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', other.get("/account").data).group(1).decode()
+        self.assertEqual(
+            other.post("/account/email/verify", data={"code": first, "csrf": csrf}).status_code, 400
+        )
+        self.assertEqual(
+            self.c.post("/account/email/verify", data={"code": first, "csrf": token}).status_code, 303
+        )
+        with self.db.connect() as conn:
+            self.assertIsNone(
+                conn.scalar(
+                    sa.select(accounts.c.verified_at).where(accounts.c.email == "other@example.invalid")
+                )
+            )
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(jobs)), 1)
+
+    def test_mail_worker_claims_each_message_once_across_workers(self):
+        self.register()
+
+        def drain(_):
+            with app.app_context():
+                return account_mail.deliver_batch()
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            self.assertEqual(sum(workers.map(drain, range(4))), 1)
+        self.assertEqual(len(list(app.config["MAIL_DIRECTORY"].glob("*.eml"))), 1)
+
+
+class MigrationTests(PlatformCase):
+    start_revision = "0001_accounts"
+
+    def test_existing_account_entitlement_and_login_survive_upgrade(self):
+        from werkzeug.security import generate_password_hash
+
+        original = {
+            "id": uuid.uuid4().hex,
+            "email": "existing@example.invalid",
+            "hash": generate_password_hash("original test passphrase"),
+            "until": int(time.time()) + 1200,
+        }
+        with self.db.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "insert into accounts (id,email,password_hash,premium_until,stripe_customer) "
+                    "values (:id,:email,:hash,:until,'cus_old')"
+                ),
+                original,
+            )
+        migrate(self.db)
+        with self.db.connect() as conn:
+            saved = conn.execute(sa.select(accounts)).mappings().one()
+        self.assertEqual(saved["password_hash"], original["hash"])
+        self.assertEqual(saved["premium_until"], original["until"])
+        self.assertEqual(saved["stripe_customer"], "cus_old")
+        self.assertIsNone(saved["verified_at"])
+        with self.c.session_transaction() as session:
+            session["account_id"] = original["id"]
+        res = self.c.get("/account")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn(b"Premium", res.data)
+        res = self.c.post("/account/email/resend", data={"csrf": self.csrf("/account")})
+        self.assertEqual(res.status_code, 200)
+        self.verify_email()

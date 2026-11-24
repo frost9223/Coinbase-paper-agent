@@ -1,0 +1,6 @@
+<figure class="chart" data-chart>
+  <figcaption><span class="mono">{{ report.product }} · ONE-MINUTE CLOSES</span><strong>${{ "{:,.2f}".format(report.last) }}</strong></figcaption>
+  <canvas tabindex="0" role="img" aria-label="{{ report.product }} closing prices. Use arrow keys to inspect available candles. First {{ '%.2f'|format(report.first) }} US dollars, last {{ '%.2f'|format(report.last) }}."></canvas>
+  <script type="application/json">{{ report.points|tojson }}</script>
+  <div class="chart-axis"><span>Window start</span><output aria-live="polite"></output><span>Latest close</span></div>
+</figure>

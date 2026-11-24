@@ -5,3 +5,6 @@ __pycache__/
 .env
 coinbase-key.json
 STOP
+instance/
+.env.*
+!.env.example

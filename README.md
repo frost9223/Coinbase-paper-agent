@@ -1,3 +1,128 @@
+# North Signal AI Analytics
+
+A Flask research workspace built on the existing Coinbase paper simulator. The founding plan is Free at $0 and Premium at a configurable $12.99 per month. North Signal AI Analytics is a provisional product name. All trading results on the site are simulated.
+
+## Run the development version
+
+Use Python 3.11 or newer and SQLite 3.35 or newer. From the project directory run the following commands.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-render.txt
+python localdev.py
+```
+
+Open **http://127.0.0.1:5000**. In Codespaces, open port 5000 from the Ports tab using **Private** visibility. The launcher creates and migrates a local development database, binds to loopback and disables provider calls for billing and AI. Session signing uses a fresh random key at startup, so restarting signs out local users. Accounts persist in `instance/development.sqlite3`.
+
+To try the full research flow, register a disposable local account. With the server running, grant the account 24 hours of development access from a second terminal.
+
+```sh
+.venv/bin/python localdev.py --preview researcher@example.invalid
+```
+
+Replace the example email with the local account you created. Reopen AI Analytics or Strategy Lab and select **Coinbase history**. The preview command targets only the development SQLite database. The synthetic demo runs offline. Historical Coinbase reports and paper fills need a connection to Coinbase's public market data.
+
+### Try email verification and recovery locally
+
+Register, then open the newest `.eml` file in `instance/mailbox/` using your editor. Enter its code on **Account → Verify email**. To reset a password, select **Forgot your password?** on the sign-in page and use the separate recovery code from that same local inbox. Local development writes messages to disk and does not contact a mail provider. Keep those files private. Restarting the local server invalidates outstanding codes and sessions.
+
+## Website map
+
+| Path | Purpose | Access |
+| --- | --- | --- |
+| `/` | Product demonstration, plan comparison and FAQ | Public |
+| `/paper` | Original paper portfolios, manual fills, strategy controls, limits, exits and backups | Public |
+| `/backtest` | Original configurable historical backtest and fills CSV | Public |
+| `/analytics` | One-minute return volatility, close-to-close price change, peak-to-trough drawdown, candle coverage and chart | Public synthetic demo, Premium Coinbase history |
+| `/strategy-lab` | SMA 5/20, 8/30, 12/40 and buy-and-hold over the same window | Public synthetic demo, Premium Coinbase history |
+| `/pricing` | Free and Premium plans and optional test checkout | Public |
+| `/register`, `/login`, `/account` | Email/password authentication and subscription access | Accounts require a signing key and migrated database |
+| `/forgot-password`, `/reset-password` | Request and redeem an emailed recovery code | Requires configured account email |
+| `/health` | Original web-service health check | Public |
+
+**Existing portfolios.** The previous root dashboard is at `/paper`. Keep the same browser and exact site origin to access its IndexedDB database `coinbase-paper`, version 1, object store `portfolios`. The simulator also supports optional Supabase cloud storage. This is not yet unified with platform accounts; do not treat the two sign-ins as one identity. To move to a new domain or device, export the JSON backup on the original site and use the simulator's review-and-replace flow on the new one.
+
+## Research and accounts
+
+`northsignal/analytics.py` reads the original public-candle loader and calls `backtest.simulate` for every strategy. Strategy Lab uses a $1,000 simulated account, a $100 fee-inclusive entry budget, a 0.6% fee per side, zero slippage and a shared 40-candle warm-up. Available candles and UTC time bounds appear on every report. Drawdown on the Analytics page refers to the instrument's price. In Strategy Lab it refers to each simulated portfolio's equity. Volatility uses only consecutive one-minute returns. Missing data and upstream failures appear in the workspace. Sample candles are deterministic and explicitly labeled synthetic.
+
+`northsignal/auth.py` handles password hashing, signed HTTP-only cookies, CSRF tokens and database-backed throttling. The server checks Premium access on each restricted request. The account database stores password hashes, an account email, entitlement expiry, sandbox billing IDs and limited operational counters. The CLI trading journal, browser portfolios and optional Supabase portfolios remain separate from the platform account identity. The web service needs no private Coinbase credentials.
+
+`northsignal/db.py` uses SQLAlchemy Core. Alembic tracks schema revisions in `migrations/versions`. For a configured SQLite or PostgreSQL database, apply migrations once before serving accounts.
+
+```sh
+python -m flask --app web db-upgrade
+```
+
+For a hosted development service, supply a stable random `NORTH_SESSION_SECRET` of at least 32 characters and a persistent `DATABASE_URL` through the server's secret store. PostgreSQL URLs beginning with `postgres://` or `postgresql://` use the psycopg driver. The database should use UTF-8. Use HTTPS for hosted accounts. `NORTH_LOCAL_HTTP=1` is the loopback-only development cookie override. Without a signing key the public site and paper trading still work, and registration is offline. See `.env.example` for server environment names. Gunicorn reads the process environment. The example file itself is not loaded.
+
+## Account email and migration
+
+Revision `0002_account_mail` preserves existing passwords, subscription IDs, entitlements and browser portfolios. Existing emails begin unverified. Existing members can sign in, verify from Account and manage an existing subscription. Starting a new test checkout requires a verified email. A password reset proves ownership of the inbox, sets the new password, retires all prior codes for that account and expires earlier sign-ins. Sign in again after resetting.
+
+Verification codes expire after 24 hours. Recovery codes expire after 20 minutes. Each code works for one account and purpose. The web application accepts codes in POST bodies. The mail table stores job IDs and expiry information. A stable server signing secret derives the delivery code. Keep the same secret on the web and mail worker processes. Rotate the secret only when you intend to invalidate existing sign-ins and codes.
+
+For an approved hosted email test, set `NORTH_MAIL_MODE=smtp`, `NORTH_MAIL_FROM`, `NORTH_SMTP_HOST`, `NORTH_SMTP_PORT`, and `NORTH_SMTP_SECURITY` in the hosting environment. Use `starttls` on the provider's submission port or `ssl` for implicit TLS. Supply `NORTH_SMTP_USERNAME` and `NORTH_SMTP_PASSWORD` in the provider secret store if the relay requires authentication. Both transports verify certificates. Run the worker with the same account database and signing secret as the web service.
+
+```sh
+python -m flask --app web deliver-account-mail --watch
+```
+
+A one-shot invocation without `--watch` processes up to 20 eligible messages. The worker retries temporary delivery failures after two minutes while a code is valid. If a delivery acknowledgment is lost, a retry may deliver the same code twice. Codes and recipient addresses are excluded from worker failure logs. Create and run a hosted worker only after approving its provider, cost and credentials.
+
+## Subscription and AI integrations
+
+**Stripe sandbox.** `northsignal/billing.py` implements hosted subscription Checkout, the customer portal and a signed webhook endpoint. Real charges are disabled in this build. For an approved sandbox integration test, configure `NORTH_STRIPE_TEST=1`, the test secret key, the endpoint signing secret, a test monthly USD Price, and the canonical public origin. Set `PREMIUM_MONTHLY_CENTS` to the Price's unit amount. Checkout verifies the currency, amount, monthly interval and test mode server-side. Configure a sandbox portal that supports cancellation. The account page links to the portal after the first checkout.
+
+Register `POST /billing/webhook` in the test environment for `checkout.session.completed` and `customer.subscription.created`, `updated` and `deleted`. Subscription events trigger a fresh provider lookup. A redirect after checkout grants no entitlement. Replayed events are deduplicated and an active or trialing matching subscription grants access only through its current period. Canceled, past-due and unpaid subscriptions grant no access in this development policy. When changing the founding price, keep older qualifying test Price IDs in `STRIPE_TEST_PREVIOUS_PRICE_IDS` (comma-separated) and set the new checkout price separately. Existing subscriptions keep their contracted test price.
+
+**OpenAI.** `northsignal/ai.py` can explain synthetic reports. The web route and the provider adapter reject Coinbase-derived input before an OpenAI request. Only the selected synthetic instrument, time window, coverage and computed statistics go to the Responses API. Enable it only after approving provider usage and configuring `NORTH_AI_ENABLED=1`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. A signed-in Premium user must choose **Generate AI explanation**. Limits are five attempts per account and fifty across the site per UTC day, with 350 maximum output tokens per request. Failed calls count toward the cap. Raw trade history, user email, browser portfolio data and payment IDs are excluded. Quantitative reports remain available on provider errors.
+
+## Verification
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+The suite creates temporary SQLite databases. With `NORTH_TEST_PG_URL` pointing at a disposable loopback PostgreSQL instance, the same checks run in isolated per-test schemas. They cover migrations, calculations, comparable strategy results, paid-feature access, password/session handling, CSRF, concurrent quotas, checkout validation, signed Stripe events, retries, revocation and AI failure handling. Additional checks cover the populated account migration, single-use codes, recovery responses, worker retries, concurrent redemption and old-session invalidation. Provider tests use fixtures. The included GitHub Actions workflow runs database and browser checks on manual dispatch only during Phase 1, after confirming available included minutes and no charges.
+
+For browser checks in a disposable profile:
+
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python tests/browser_smoke.py
+```
+
+Set `BROWSER_EXECUTABLE` to use an existing compatible Chromium binary. To verify an upgrade, set `NORTH_LEGACY_PROJECT` to an unpacked copy of the original repository revision. The test first creates a portfolio in the original app, then switches the same origin to this build, compares exports, exercises fills and settings, and restores the original JSON. It also registers and verifies a test account, resets its password through the local inbox, checks an old browser session, and tests report controls and layout at 320, 390 and 1440 pixels.
+
+The optional SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate. It requires OpenSSL and the test dependency `aiosmtpd`.
+
+```sh
+python -m pip install aiosmtpd==1.4.6
+python tests/smtp_smoke.py
+```
+
+## Release boundary
+
+The existing Render build command, Gunicorn target and health path are listed below. Apply migrations to an approved persistent account database before enabling hosted signups. The web process does not apply production migrations on startup. Before selling access, the remaining work includes provider-backed Stripe, SMTP and OpenAI acceptance, written market-data rights for the intended audience, customer terms, and an explicitly approved production billing implementation and deployment. Live trading remains confined to the separate terminal program.
+
+### Commercial market-data rights
+
+Coinbase’s Market Data Terms, revised August 7, 2026 and reviewed November 20, 2026, limit standard use to personal or internal research. Sections 2 and 3 cover outside users, the display of derived charts and analytics, and AI uses. The public API’s accessibility grants no separate commercial license. A free simulator displaying Coinbase prices is also relevant to this review. Keep this development version private until written permission covers the specific audience and uses, or use a source licensed for them. The home demo is synthetic. The paper simulator, backtester and Coinbase-history reports still access Coinbase data. [Coinbase Market Data Terms](https://www.coinbase.com/legal/market_data)
+
+For a licensing inquiry, describe BTC-USD and ETH-USD historical candles, the data shown in the free simulator, derived price and risk metrics in the paid plan, export and retention needs, and any proposed use of AI. Ask which permissions and fees apply to each use. Coinbase lists `marketdata@coinbase.com` for market-data sales. [Coinbase Data Marketplace](https://help.coinbase.com/en/data-marketplace/getting-started/coinbase-data-marketplace)
+
+---
+
+
+## Integration candidate notes
+
+Private development only. Supabase magic-link callbacks now target `/paper`; update the approved redirect allowlist before provider-backed testing. Legacy in-flight root callbacks are not supported by this candidate; request a new link after configuration. Both identity systems remain separate pending Phase 2. No live payments or AI provider use is authorized. Local development and browser regression runs explicitly disable inherited Supabase configuration. The paper regression suite includes 15 checks, including mocked cloud revision conflicts and backup validation; it does not validate hosted Supabase policies. GitHub Actions are manual-only to avoid unapproved charges. Run `node --experimental-default-type=module --test tests/paper_regression.mjs` locally for the paper regression suite.
+
+## Latest simulator and CLI documentation (main baseline)
+
 # Coinbase Advanced Trade agent
 
 Python 3.11 or newer. Run from a terminal in this directory, including a GitHub Codespace. The agent polls Coinbase for recent completed one-minute candles on BTC-USD or ETH-USD. A crossover of the five- and twenty-candle simple moving averages produces a buy or sell signal. This is an example rule with no backtested performance claim.

@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block title %}Your account · North Signal{% endblock %}
+{% block body %}<section class="panel auth"><p class="eyebrow">Research membership</p><h1>Your account</h1><p>{{ g.account.email }}</p>
+{% if message %}<p class="alert" role="status">{{ message }}</p>{% endif %}
+{% if g.account.verified_at %}<p>Email verified.</p>
+{% elif mail_enabled %}
+<h2>Verify your email</h2><p>Enter the code from your inbox. The code is valid for 24 hours.</p>
+<form method="post" action="{{ url_for('account.verify') }}">
+  <input type="hidden" name="csrf" value="{{ csrf() }}">
+  <label>Verification code<input name="code" type="text" autocomplete="one-time-code" autocapitalize="characters" maxlength="24" spellcheck="false" required></label>
+  <button>Verify email</button>
+</form>
+<form method="post" action="{{ url_for('account.resend') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Send verification code</button></form>
+{% else %}<p>Email verification is offline.</p>{% endif %}
+<dl class="account-info"><dt>Current access</dt><dd>{{ "Premium" if premium else "Free" }}</dd></dl>
+<div class="actions"><a class="button" href="{{ url_for('research.metrics',source='coinbase' if premium else 'sample') }}">Open analytics</a><a class="text-link" href="{{ url_for('research.pricing') }}">View plans</a></div>
+{% if billing_enabled and g.account.stripe_customer %}<form method="post" action="{{ url_for('billing.portal') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Manage test subscription</button></form>{% endif %}
+<form method="post" action="{{ url_for('account.logout') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Sign out</button></form></section>{% endblock %}
