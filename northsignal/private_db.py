@@ -171,28 +171,46 @@ def secure_migration(conn):
 
 
 def verify_grants(conn):
-    # Check effective privileges, including inherited and column-level grants.
-    if conn.scalar(sa.text("SELECT pg_catalog.has_schema_privilege(:role, 'north_signal', 'CREATE')"), {"role": APP_ROLE}):
-        raise BoundaryError("Runtime role may not create schema objects.")
-    for table in TABLES:
-        allowed = set(GRANTS.get(table, "").replace(",", "").split())
-        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
-            effective = conn.scalar(sa.text(
-                "SELECT pg_catalog.has_table_privilege(:role, :table, :privilege)"
-            ), {"role": APP_ROLE, "table": f"north_signal.{table}", "privilege": privilege})
-            if bool(effective) != (privilege in allowed):
-                raise BoundaryError("Unexpected runtime table privilege.")
-            if privilege in ("SELECT", "INSERT", "UPDATE", "REFERENCES") and privilege not in allowed:
-                if conn.scalar(sa.text(
-                    "SELECT pg_catalog.has_any_column_privilege(:role, :table, :privilege)"
-                ), {"role": APP_ROLE, "table": f"north_signal.{table}", "privilege": privilege}):
-                    raise BoundaryError("Unexpected runtime column privilege.")
-    for role in CLIENT_ROLES:
-        if conn.scalar(sa.text("SELECT pg_catalog.has_schema_privilege(:role, 'north_signal', 'USAGE')"), {"role": role}):
-            raise BoundaryError("Unexpected inherited client schema access.")
-        for table in TABLES:
-            if conn.scalar(sa.text("""
-                SELECT pg_catalog.has_table_privilege(:role, :table, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                   OR pg_catalog.has_any_column_privilege(:role, :table, 'SELECT,INSERT,UPDATE,REFERENCES')
-            """), {"role": role, "table": f"north_signal.{table}"}):
-                raise BoundaryError("Unexpected inherited client table access.")
+    # Evaluate the complete effective ACL in two catalog queries, not dozens of
+    # network round trips on each application connection.
+    roles = conn.execute(sa.text("""
+        SELECT r.rolname,
+               pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE') AS can_use,
+               pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE') AS can_create,
+               pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE WITH GRANT OPTION') AS can_grant
+        FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_namespace n
+        WHERE n.nspname='north_signal'
+          AND r.rolname IN ('north_signal_app','anon','authenticated','service_role')
+    """)).mappings().all()
+    if {row["rolname"] for row in roles} != {APP_ROLE, *CLIENT_ROLES}:
+        raise BoundaryError("Required private database roles are missing.")
+    if any(bool(row["can_use"]) != (row["rolname"] == APP_ROLE)
+           or row["can_create"] or row["can_grant"] for row in roles):
+        raise BoundaryError("Unexpected effective schema privileges.")
+    privileges = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+    rows = conn.execute(sa.text("""
+        SELECT r.rolname, c.relname, p.privilege,
+               pg_catalog.has_table_privilege(r.oid, c.oid, p.privilege) AS allowed,
+               pg_catalog.has_table_privilege(r.oid, c.oid, p.privilege || ' WITH GRANT OPTION') AS can_grant,
+               CASE WHEN p.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
+                    THEN pg_catalog.has_any_column_privilege(r.oid, c.oid, p.privilege)
+                    ELSE false END AS column_allowed,
+               CASE WHEN p.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
+                    THEN pg_catalog.has_any_column_privilege(r.oid, c.oid, p.privilege || ' WITH GRANT OPTION')
+                    ELSE false END AS column_grant
+        FROM pg_catalog.pg_roles r
+        CROSS JOIN pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),
+                    ('TRUNCATE'),('REFERENCES'),('TRIGGER')) AS p(privilege)
+        WHERE n.nspname='north_signal' AND c.relkind='r'
+          AND r.rolname IN ('north_signal_app','anon','authenticated','service_role')
+    """)).mappings().all()
+    if len(rows) != len(roles) * len(TABLES) * len(privileges):
+        raise BoundaryError("Private database grant audit is incomplete.")
+    for row in rows:
+        allowed = (row["rolname"] == APP_ROLE
+                   and row["privilege"] in GRANTS.get(row["relname"], "").replace(",", "").split())
+        if (bool(row["allowed"]) != allowed or row["can_grant"] or row["column_grant"]
+                or (row["column_allowed"] and not allowed)):
+            raise BoundaryError("Unexpected effective private table or column privilege.")
