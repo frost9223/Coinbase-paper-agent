@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% set name="Strategy Lab" if lab else "AI Analytics" %}{% block title %}{{ name }} · North Signal{% endblock %}
+{% block body %}
+<div class="page-head"><p class="eyebrow">Research workspace</p><h1>{{ name }}</h1><p>{{ "Compare moving-average strategies on the same candles, fees and order budget." if lab else "Measure historical price change, volatility and drawdown over a window you choose." }}</p></div>
+<form class="panel filters" action="{{ url_for('research.lab' if lab else 'research.metrics') }}" method="get">
+ <label><span id="label-source">Data source</span><select name="source" aria-labelledby="label-source"><option value="sample" {% if source=='sample' %}selected{% endif %}>Synthetic demo</option><option value="coinbase" {% if not premium %}disabled{% endif %} {% if source=='coinbase' %}selected{% endif %}>Coinbase history{{ ' · Premium' if not premium }}</option></select></label>
+ <label><span id="label-product">Trading pair</span><select name="product" aria-labelledby="label-product">{% for pair in products %}<option {% if product==pair %}selected{% endif %}>{{ pair }}</option>{% endfor %}</select></label>
+ <label><span id="label-window">Window</span><select name="window" aria-labelledby="label-window">{% for window in windows %}<option value="{{ window }}" {% if count==window %}selected{% endif %}>{{ window }} minutes</option>{% endfor %}</select></label>
+ <button>{{ "Compare strategies" if lab else "Run analysis" }}</button>
+</form>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% else %}
+<div class="section-title report-heading"><h2>{{ product }} report</h2><span class="tag">{{ "Synthetic demo" if source=="sample" else "Coinbase historical" }}</span></div>
+<p class="subtle mono">{{ report.period }} · {{ report.available }}/{{ count }} candles</p>
+{% if report.available < count %}<p class="alert">This window has missing candles. Returns span the available closes. Volatility excludes gaps, and strategy signals need consecutive candles.</p>{% endif %}
+{% if lab %}
+<div class="panel table-wrap"><table><caption>Simulated strategy outcomes</caption><thead><tr><th>Strategy</th><th>End equity</th><th>Net P/L</th><th>Return</th><th>Max drawdown</th><th>Fills</th></tr></thead>
+<tbody>{% for row in rows %}<tr><th scope="row">{{ row.name }}</th><td>${{ "{:,.2f}".format(row.equity) }}</td><td>{{ "%+.2f"|format(row.pnl) }} USD</td><td>{{ "%+.3f"|format(row.change) }}%</td><td>{{ "%.3f"|format(row.drawdown) }}%</td><td>{{ row.fills }}</td></tr>{% endfor %}</tbody></table></div>
+<section class="panel notes"><h3>Comparison assumptions</h3><p>Each simulation starts with $1,000 and allocates ${{ budget }} per entry, including the {{ "%.1f"|format(report.fee_pct) }}% buy fee. Strategy signals fill at the next available open. Each sale incurs the same percentage fee. Open positions are marked at the final close. Slippage is zero and optional exits are off.</p><a class="text-link" href="{{ url_for('backtest.index') }}">Customize a historical backtest →</a></section>
+{% else %}
+<div class="research-grid"><div class="panel terminal">{% include "_chart.html" %}</div>
+<dl class="metrics"><div><dt>Close-to-close change</dt><dd>{{ "%+.2f"|format(report.change) }}%</dd></div><div><dt>Maximum price drawdown</dt><dd>{{ "%.2f"|format(report.drawdown) }}%</dd></div><div><dt>One-minute volatility</dt><dd>{{ ("%.3f%%"|format(report.volatility)) if report.volatility is not none else "Unavailable" }}</dd></div></dl></div>
+<section class="panel notes"><h3>Reading this window</h3><p>The first available close was ${{ "{:,.2f}".format(report.first) }} and the last was ${{ "{:,.2f}".format(report.last) }}. The largest decline from an earlier closing high was {{ "%.2f"|format(report.drawdown) }}%. Volatility measures the sample standard deviation of consecutive one-minute percentage returns.</p>
+{% if narrative %}<h3>AI-generated explanation</h3><p>{{ narrative }}</p>{% endif %}
+{% if note %}<p class="alert" role="status">{{ note }}</p>{% endif %}
+{% if source != "sample" %}<small>AI explanations are available in the synthetic demo.</small>
+{% elif premium and ai_enabled %}
+<form method="post" action="{{ url_for('research.explain') }}"><input name="csrf" type="hidden" value="{{ csrf() }}">
+{% for key,value in [('source',source),('product',product),('window',count),('end',report.end)] %}<input name="{{ key }}" type="hidden" value="{{ value }}">{% endfor %}
+<button class="secondary">Generate AI explanation</button><small>Uses only this report’s synthetic metrics. Up to five requests per account per UTC day.</small></form>
+{% elif not ai_enabled %}<small>AI explanations are offline. The figures above are calculated directly from candles.</small>{% else %}<a class="text-link" href="{{ url_for('research.pricing') }}">Explore Premium explanations →</a>{% endif %}
+</section>{% endif %}{% endif %}
+{% endblock %}

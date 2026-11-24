@@ -1,0 +1,209 @@
+"""Exercise the real UI with a disposable database and browser profile."""
+
+import importlib.util
+import json
+import logging
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+from werkzeug.serving import make_server
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def original_app(directory):
+    spec = importlib.util.spec_from_file_location("original_paper_web", Path(directory) / "web.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.app
+
+
+def export_backup(page):
+    with page.expect_download() as download:
+        page.locator("#backup-export").click()
+    return json.loads(download.value.path().read_text())
+
+
+def run(tmp):
+    os.environ.update(
+        DATABASE_URL=f"sqlite:///{tmp}/browser.sqlite3",
+        NORTH_SESSION_SECRET=secrets.token_urlsafe(40),
+        NORTH_LOCAL_HTTP="1",
+        NORTH_STRIPE_TEST="0",
+        NORTH_AI_ENABLED="0",
+        NORTH_MAIL_MODE="local",
+    )
+    from market import describe_candles
+    from northsignal.account_mail import deliver_batch
+    from northsignal.db import migrate
+    from web import app
+
+    app.config["MAIL_DIRECTORY"] = Path(tmp) / "mailbox"
+    migrate(app.extensions["north_db"])
+
+    def read_dev_email(subject):
+        with app.app_context():
+            assert deliver_batch() == 1
+        for item in app.config["MAIL_DIRECTORY"].glob("*.eml"):
+            content = item.read_text()
+            if subject in content:
+                return re.search(r"code is ([A-Z2-7-]+)", content).group(1)
+        raise AssertionError("Expected local development email")
+
+    original = os.getenv("NORTH_LEGACY_PROJECT")
+    active = [original_app(original) if original else app]
+    server = make_server("127.0.0.1", 0, lambda env, respond: active[0](env, respond), threaded=True)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("BROWSER_EXECUTABLE"))
+            page = browser.new_page(viewport={"width": 1440, "height": 900}, accept_downloads=True)
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            end = int(time.time()) // 60 * 60
+
+            def chart(route):
+                minutes = int(parse_qs(urlsplit(route.request.url).query).get("minutes", ["60"])[0])
+                candles = [
+                    dict(start=t, open="100", close="100", high="100", low="100", volume="1")
+                    for t in range(end - (minutes + 20) * 60, end, 60)
+                ]
+                route.fulfill(json=describe_candles(candles, end, minutes))
+
+            page.route("**/market/**", chart)
+            page.route("**/quote/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD")))
+            page.route(
+                "**/signal/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD"))
+            )
+
+            # A real trade, exit rules and queued order are saved by the original app at its original URL.
+            page.goto(origin + ("/" if original else "/paper"))
+            page.get_by_role("button", name="Paper Buy", exact=True).click()
+            expect(page.locator("#cash")).to_have_text("$990.00")
+            page.locator("#stop-loss").fill("5")
+            page.locator("#take-profit").fill("12")
+            page.locator("#trailing-stop").fill("3")
+            page.locator("#strategy-enabled").uncheck()
+            page.get_by_role("button", name="Save strategy settings").click()
+            expect(page.locator("#status")).to_contain_text("settings saved")
+            page.locator(".limit-panel summary").click()
+            page.locator("#limit-side").select_option("SELL")
+            page.locator("#limit-price").fill("115")
+            page.locator("#queue-limit").click()
+            expect(page.locator("#pending-limit")).to_contain_text("115")
+            before = export_backup(page)
+            assert before["portfolios"]["BTC-USD"]["trades"][0]["source"] == "Manual"
+
+            active[0] = app
+            page.goto(origin)
+            page.get_by_role("link", name="Open paper trading").first.click()
+            expect(page.locator("#cash")).to_have_text("$990.00")
+            expect(page.locator("#pending-limit")).to_contain_text("115")
+            assert export_backup(page)["portfolios"] == before["portfolios"]
+            page.locator("#sell-portion").select_option("50")
+            page.get_by_role("button", name="Paper Sell", exact=True).click()
+            expect(page.locator("#status")).to_contain_text("sell filled")
+            changed = export_backup(page)
+            assert len(changed["portfolios"]["BTC-USD"]["trades"]) == 2
+            page.locator("#backup-file").set_input_files(
+                {
+                    "name": "original.json",
+                    "mimeType": "application/json",
+                    "buffer": json.dumps(before).encode(),
+                }
+            )
+            expect(page.locator("#backup-status")).to_contain_text("Backup review")
+            page.locator("#backup-restore").click()
+            expect(page.locator("#backup-status")).to_contain_text("restored")
+            assert export_backup(page)["portfolios"] == before["portfolios"]
+
+            page.goto(origin + "/register")
+            page.get_by_label("Email").fill("browser@example.invalid")
+            page.get_by_label("Password").fill("disposable test passphrase")
+            page.get_by_role("button", name="Create free account").click()
+            expect(page.get_by_role("heading", name="Your account")).to_be_visible()
+            page.get_by_label("Verification code").fill(read_dev_email("Subject: Verify"))
+            page.get_by_role("button", name="Verify email", exact=True).click()
+            expect(page.get_by_text("Email verified.", exact=True)).to_be_visible()
+            old_browser = browser.new_context(storage_state=page.context.storage_state())
+            page.get_by_role("button", name="Sign out").click()
+            page.goto(origin + "/login")
+            page.get_by_role("link", name="Forgot your password?").click()
+            page.get_by_label("Email", exact=True).fill("browser@example.invalid")
+            page.get_by_role("button", name="Request recovery code").click()
+            page.get_by_label("Recovery code", exact=True).fill(read_dev_email("Subject: Reset"))
+            page.get_by_label("New password").fill("replacement test passphrase")
+            page.get_by_role("button", name="Change password").click()
+            expect(page.get_by_role("heading", name="Password changed")).to_be_visible()
+            other = old_browser.new_page()
+            other.goto(origin + "/account")
+            expect(other.get_by_role("heading", name="Sign in")).to_be_visible()
+            old_browser.close()
+            page.get_by_role("link", name="Sign in", exact=True).click()
+            page.get_by_label("Email", exact=True).fill("browser@example.invalid")
+            page.get_by_label("Password", exact=True).fill("replacement test passphrase")
+            page.get_by_role("button", name="Sign in", exact=True).click()
+            expect(page.get_by_text("Email verified.", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Sign out").click()
+            page.goto(origin + "/paper")
+            assert export_backup(page)["portfolios"] == before["portfolios"]
+
+            for width in (1440, 390, 320):
+                page.set_viewport_size({"width": width, "height": 900})
+                for path in (
+                    "/",
+                    "/pricing",
+                    "/analytics",
+                    "/strategy-lab",
+                    "/login",
+                    "/forgot-password",
+                    "/reset-password",
+                    "/paper",
+                    "/backtest",
+                ):
+                    assert page.goto(origin + path).ok
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+                        width,
+                        path,
+                    )
+                    if path == "/" and width == 1440 and os.getenv("NORTH_SCREENSHOT"):
+                        page.screenshot(path=os.environ["NORTH_SCREENSHOT"])
+            page.goto(origin + "/strategy-lab")
+            page.get_by_label("Trading pair").select_option("ETH-USD")
+            page.get_by_label("Window", exact=True).select_option("60")
+            page.get_by_role("button", name="Compare strategies").click()
+            expect(page.get_by_role("heading", name="ETH-USD report")).to_be_visible()
+            expect(page.locator("tbody tr")).to_have_count(4)
+            page.goto(origin + "/analytics")
+            page.locator("canvas").focus()
+            page.keyboard.press("Home")
+            expect(page.locator("output")).to_contain_text("UTC")
+            assert not errors, errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    print(
+        "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
+        "account isolation, strategy filters, chart controls and three viewport widths."
+    )
+
+
+if __name__ == "__main__":
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    with tempfile.TemporaryDirectory() as tmp:
+        run(tmp)

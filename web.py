@@ -8,10 +8,12 @@ from flask import Flask, jsonify, render_template_string, request, url_for
 from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, signal
 from backtest import backtest
 from market import market
+from northsignal import install
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
 app.register_blueprint(market)
+install(app)
 
 PAGE = """
 <!doctype html>
@@ -98,7 +100,8 @@ PAGE = """
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
 </style>
-<main>
+{% include "_nav.html" %}
+<main id="content">
   <header>
     <h1>Coinbase Paper Trading</h1>
   </header>
@@ -481,7 +484,7 @@ def health():
     return "ok"
 
 
-@app.get("/")
+@app.get("/paper")
 def dashboard():
     project_url = getenv("SUPABASE_URL", "")
     publishable_key = getenv("SUPABASE_PUBLISHABLE_KEY", "")

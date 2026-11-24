@@ -1,0 +1,14 @@
+<div class="plans">
+  <article class="plan panel"><h3>Free</h3><p class="price">$0 <small>/ month</small></p>
+    <ul><li>BTC and ETH paper portfolios</li><li>Manual orders, exit rules and JSON backups</li><li>Historical backtests and sample analytics</li></ul>
+    <a class="button secondary" href="{{ url_for('dashboard') }}">Open paper trading</a></article>
+  <article class="plan panel premium"><h3>Premium</h3><p class="price">{{ monthly }} <small>/ month</small></p>
+    <ul><li>Everything in Free</li><li>Analytics on historical Coinbase candles</li><li>Side-by-side strategy comparisons</li><li>AI explanations for sample data when enabled</li></ul>
+    {% if premium %}<a class="button" href="{{ url_for('research.metrics', source='coinbase') }}">Open Premium analytics</a>
+    {% elif billing_enabled and signed_in and not g.account.verified_at %}<a class="button" href="{{ url_for('account.overview') }}">Verify email for test checkout</a>
+    {% elif billing_enabled and signed_in %}<form method="post" action="{{ url_for('billing.checkout') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Start test subscription</button></form>
+    {% elif billing_enabled %}<a class="button" href="{{ url_for('account.login') }}">Sign in for test checkout</a>
+    {% else %}<a class="button" href="{{ url_for('research.metrics') }}">Preview Premium analytics</a>{% endif %}
+    <small class="muted">{% if billing_enabled %}Sandbox checkout uses test payments only.{% else %}Founding price. Subscriptions are not on sale yet.{% endif %}</small>
+  </article>
+</div>

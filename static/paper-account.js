@@ -101,7 +101,7 @@ export async function setupPaperAccount(products) {
         try {
             const { error } = await client.auth.signInWithOtp({
                 email: emailField.value.trim(),
-                options: { emailRedirectTo: `${location.origin}/` }
+                options: { emailRedirectTo: `${location.origin}/paper` }
             });
             if (error) throw error;
             status.textContent = "Check your email and open the sign-in link in this browser.";

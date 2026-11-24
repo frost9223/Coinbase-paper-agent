@@ -34,8 +34,9 @@
   .fills th, .fills td { white-space: nowrap; padding-inline: .4rem; }
   h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
 </style>
-<main>
-  <a href="/">Paper trading dashboard</a>
+{% include "_nav.html" %}
+<main id="content">
+  <a href="{{ url_for('dashboard') }}">Paper trading dashboard</a>
   <h1>Historical backtest</h1>
   <p>Replay historical Coinbase candles and compare the moving-average strategy with buying once and holding.</p>
   <form method="post" action="{{ url_for('.index') }}">
