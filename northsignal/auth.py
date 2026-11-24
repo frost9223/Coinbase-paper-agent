@@ -19,7 +19,7 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import account_mail
+from . import account_mail, identity
 from .db import accounts, engine, reserve
 
 pages = Blueprint("account", __name__)
@@ -130,6 +130,31 @@ def logout():
     require_csrf()
     session.clear()
     return redirect(url_for("research.home"), 303)
+
+
+def identity_request():
+    if not identity.configured():
+        abort(404)
+    require_csrf()
+    if not reserve(identity_scope("bridge:", request.remote_addr or "local"), 20, 900):
+        abort(429, description="Too many identity attempts. Try again later.")
+    return identity.verified_user(identity.bearer())
+
+
+@pages.post("/account/identity/link")
+def identity_link():
+    subject, email, _ = identity_request()
+    if not g.account or not reserve(identity_scope("link:", g.account["id"]), 5, 900):
+        abort(403, description="Sign in again or try later.")
+    identity.link_account(subject, email, request.form.get("password", ""))
+    return "", 204
+
+
+@pages.post("/account/identity/sign-in")
+def identity_sign_in():
+    subject, _, expiry = identity_request()
+    identity.sign_in(subject, expiry)
+    return "", 204
 
 
 @pages.get("/account")
