@@ -24,6 +24,14 @@ accounts = sa.Table(
     sa.Column("premium_until", sa.BigInteger, nullable=False, server_default="0"),
     sa.Column("preview_until", sa.BigInteger, nullable=False, server_default="0"),
 )
+identity_links = sa.Table(
+    "identity_links",
+    metadata,
+    sa.Column("account_id", sa.String(32), sa.ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("issuer", sa.String(255), nullable=False),
+    sa.Column("subject", sa.String(36), nullable=False),
+    sa.UniqueConstraint("issuer", "subject", name="uq_identity_provider_subject"),
+)
 account_mail = sa.Table(
     "account_mail",
     metadata,
