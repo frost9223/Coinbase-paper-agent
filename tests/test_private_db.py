@@ -38,6 +38,13 @@ class PrivateConfigTests(unittest.TestCase):
         for changes in ({"host": "other.example.invalid"}, {"database": "other"}):
             with self.assertRaises(p.BoundaryError):
                 p.migration_engine(self.url(), self.url(username=p.MIGRATION_ROLE, **changes))
+        with self.assertRaises(p.BoundaryError):
+            p.migration_engine(
+                self.url(username=p.APP_ROLE + ".project_a"),
+                self.url(username=p.MIGRATION_ROLE + ".project_b"),
+            )
+        with self.assertRaises(p.BoundaryError):
+            p.checked_url(self.url(), p.APP_ROLE, require_tls=False)
         db = p.migration_engine(self.url(), self.url(username=p.MIGRATION_ROLE))
         self.addCleanup(db.dispose)
         self.assertEqual(db.url.username, p.MIGRATION_ROLE)
@@ -139,3 +146,49 @@ class PrivatePostgresTests(unittest.TestCase):
         finally:
             with self.admin.begin() as c:
                 c.exec_driver_sql("DROP TABLE public.accounts")
+
+
+    def test_private_runtime_detects_permission_drift(self):
+        migrate(self.owner, private=True)
+        with self.admin.begin() as c:
+            c.exec_driver_sql("GRANT UPDATE (email) ON north_signal.accounts TO authenticated")
+        with self.assertRaises(sa.exc.OperationalError):
+            with self.runtime.connect():
+                pass
+        with self.admin.begin() as c:
+            c.exec_driver_sql("REVOKE UPDATE (email) ON north_signal.accounts FROM authenticated")
+        with self.runtime.connect() as c:
+            self.assertEqual(c.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
+        with self.admin.begin() as c:
+            c.exec_driver_sql("ALTER TABLE north_signal.accounts DISABLE ROW LEVEL SECURITY")
+        with self.assertRaises(sa.exc.OperationalError):
+            with self.runtime.connect():
+                pass
+        migrate(self.owner, private=True)
+        with self.runtime.connect() as c:
+            self.assertEqual(c.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
+
+    def test_private_migration_refuses_unexpected_objects(self):
+        with self.owner.begin() as c:
+            c.exec_driver_sql("CREATE TABLE north_signal.unexpected (id integer)")
+        with self.assertRaises(p.BoundaryError):
+            migrate(self.owner, private=True)
+        with self.admin.connect() as c:
+            self.assertEqual(sa.inspect(c).get_table_names(schema=p.SCHEMA), ["unexpected"])
+
+    def test_account_persists_after_runtime_pool_recreation(self):
+        migrate(self.owner, private=True)
+        account_id = uuid.uuid4().hex
+        with self.runtime.begin() as c:
+            c.execute(accounts.insert().values(
+                id=account_id, email="restart@example.invalid", password_hash="fixture",
+                verified_at=1, premium_until=123456789, stripe_customer="cus_fixture",
+            ))
+        self.runtime.dispose()
+        restarted = p.private_engine(self.urls[p.APP_ROLE], require_tls=False)
+        self.engines.append(restarted)
+        with restarted.connect() as c:
+            row = c.execute(sa.select(accounts).where(accounts.c.id == account_id)).mappings().one()
+        self.assertEqual(row["premium_until"], 123456789)
+        self.assertEqual(row["stripe_customer"], "cus_fixture")
+        self.assertEqual(row["verified_at"], 1)
