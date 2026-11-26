@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Restore synthetic PG17 data into an independently initialized private cluster.
+
+No input DSNs, production data, TCP listeners, hosted credentials or artifacts.
+The source uses the checked-in portfolio migration with a minimal Auth mock;
+the private schema fixture is NOT the full Flask/Alembic account database.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from contextlib import ExitStack
+
+from check_encryption import round_trip
+
+HERE = Path(__file__).resolve().parent
+MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
+OWNER1 = "00000000-0000-4000-8000-000000000001"
+OWNER2 = "00000000-0000-4000-8000-000000000002"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+class Cluster:
+    def __init__(self, root, bindir):
+        root.mkdir(mode=0o700)
+        self.root, self.bin = root, bindir
+        self.data, self.sock = root / "data", root / "socket"
+        self.sock.mkdir(mode=0o700)
+        self.env = {"PATH": str(bindir) + ":/usr/bin:/bin", "HOME": str(root),
+                    "LANG": "C", "PGPASSFILE": "/dev/null"}
+
+    def run(self, tool, *args, check=True):
+        return subprocess.run([str(self.bin / tool), *map(str, args)],
+                              env=self.env, text=True, capture_output=True,
+                              check=check, timeout=90)
+
+    def start(self):
+        self.run("initdb", "-D", self.data, "-U", "rehearsal_admin",
+                 "--auth-local=trust", "--auth-host=reject", "--no-instructions")
+        self.run("pg_ctl", "-D", self.data, "-l", self.root / "pg.log",
+                 "-o", f"-c listen_addresses='' -c unix_socket_directories='{self.sock}' "
+                       "-c unix_socket_permissions=0700 -p 55432", "-w", "start")
+        require(self.sql("SHOW server_version_num;").startswith("17"),
+                "PostgreSQL 17 required")
+        require(self.sql("SHOW listen_addresses;") == "", "TCP must be disabled")
+        self.sql("CREATE DATABASE fixture;")
+        self.sql("CREATE ROLE anon LOGIN; CREATE ROLE authenticated LOGIN; "
+                 "CREATE ROLE service_role NOLOGIN;")
+
+    def stop(self):
+        if (self.data / "postmaster.pid").exists():
+            self.run("pg_ctl", "-D", self.data, "-m", "fast", "-w", "stop")
+
+    def client(self, tool, *args, user="rehearsal_admin", **kwargs):
+        return self.run(tool, "-h", self.sock, "-p", "55432", "-U", user, *args, **kwargs)
+
+    def sql(self, statement, user="rehearsal_admin", db="postgres"):
+        return self.client("psql", "-X", "-d", db, "-v", "ON_ERROR_STOP=1",
+                           "-qAt", "-c", statement, user=user).stdout.strip()
+
+    def denied(self, statement, user):
+        result = self.client("psql", "-X", "-d", "fixture", "-v", "ON_ERROR_STOP=1",
+                             "-qAt", "-c", statement, user=user, check=False)
+        require(result.returncode == 1 and "permission denied" in result.stderr.lower(),
+                "Expected PostgreSQL permission denial")
+
+    def fixture(self, statement, user="rehearsal_admin"):
+        return self.sql(statement, user, db="fixture")
+
+
+def seed(source):
+    source.fixture("""
+        CREATE SCHEMA auth;
+        CREATE TABLE auth.users (id uuid PRIMARY KEY);
+        CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+            SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+        $$;
+        GRANT USAGE ON SCHEMA auth TO authenticated;
+    """)
+    source.fixture(MIGRATION.read_text())
+    source.fixture((HERE / "provisioning.PROPOSAL.sql").read_text())
+    source.fixture(f"""
+        ALTER ROLE north_signal_app LOGIN;
+        INSERT INTO auth.users VALUES ('{OWNER1}'), ('{OWNER2}');
+        INSERT INTO public.paper_portfolios (user_id,portfolios,revision) VALUES
+          ('{OWNER1}', '{{"BTC-USD":{{"balance":123}}}}', 3),
+          ('{OWNER2}', '{{"ETH-USD":{{"balance":456}}}}', 5);
+        SET ROLE north_signal_migrator;
+        CREATE TABLE north_signal.fixture_accounts (
+          id integer PRIMARY KEY, label text NOT NULL, premium_until bigint NOT NULL);
+        INSERT INTO north_signal.fixture_accounts VALUES (1,'synthetic-only',12345);
+        ALTER TABLE north_signal.fixture_accounts ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY north_signal_backend ON north_signal.fixture_accounts
+          FOR ALL TO north_signal_app USING (true) WITH CHECK (true);
+        GRANT USAGE ON SCHEMA north_signal TO north_signal_app;
+        GRANT SELECT ON north_signal.fixture_accounts TO north_signal_app;
+        RESET ROLE;
+    """)
+
+
+def verify(cluster):
+    require(cluster.fixture("SELECT count(*) FROM auth.users;") == "2", "Auth fixture count")
+    require(cluster.fixture("SELECT count(*) FROM public.paper_portfolios;") == "2",
+            "Portfolio fixture count")
+    for owner, product, balance, revision in (
+        (OWNER1, "BTC-USD", 123, 3), (OWNER2, "ETH-USD", 456, 5),
+    ):
+        result = cluster.fixture(
+            f"SET request.jwt.claim.sub = '{owner}'; "
+            f"SELECT user_id, portfolios->'{product}'->>'balance', revision "
+            "FROM public.paper_portfolios;", "authenticated")
+        require(result == f"{owner}|{balance}|{revision}", "Owner isolation or data mismatch")
+    require(cluster.fixture(
+        "SELECT id,label,premium_until FROM north_signal.fixture_accounts;",
+        "north_signal_app") == "1|synthetic-only|12345", "Private fixture mismatch")
+    require(cluster.fixture(
+        "SELECT pg_get_userbyid(relowner),relrowsecurity FROM pg_class "
+        "WHERE oid='north_signal.fixture_accounts'::regclass;") == "north_signal_migrator|t",
+        "Private ownership/RLS mismatch")
+    require(cluster.fixture(
+        "SELECT count(*) FROM pg_policies WHERE schemaname='public' "
+        "AND tablename='paper_portfolios';") == "3", "Portfolio policies missing")
+    require(cluster.fixture(
+        "SELECT count(*) FROM pg_policies WHERE schemaname='north_signal' "
+        "AND policyname='north_signal_backend';") == "1", "Private policy missing")
+    require(cluster.fixture(
+        "SELECT relrowsecurity FROM pg_class WHERE oid='public.paper_portfolios'::regclass;")
+        == "t", "Portfolio RLS disabled")
+    cluster.denied("SELECT * FROM public.paper_portfolios;", "anon")
+    cluster.denied("SELECT * FROM north_signal.fixture_accounts;", "authenticated")
+    cluster.denied("CREATE TABLE north_signal.nope(id int);", "north_signal_app")
+
+
+def main():
+    require(os.geteuid() != 0, "Must run as an unprivileged OS user")
+    require(len(__import__("sys").argv) == 1, "No arguments or database URLs accepted")
+    initdb = shutil.which("initdb")
+    if initdb:
+        bindir = Path(initdb).parent
+    else:
+        config = shutil.which("pg_config")
+        require(bool(config), "PostgreSQL tools unavailable")
+        bindir = Path(subprocess.check_output([config, "--bindir"], text=True).strip())
+    for tool in ("initdb", "pg_ctl", "psql", "pg_dump", "pg_restore"):
+        require((bindir / tool).is_file(), f"Missing PostgreSQL tool: {tool}")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="ns-recovery-") as temp:
+        root = Path(temp)
+        with ExitStack() as cleanup:
+            source = Cluster(root / "src", bindir)
+            cleanup.callback(source.stop)
+            source.start()
+            seed(source)
+            verify(source)
+            dump = root / "fixture.dump"
+            source.client("pg_dump", "-Fc", "-f", dump, "fixture")
+            decrypted = round_trip(dump, root)
+            print("PASS: AES-256 encrypted PostgreSQL archive and SHA-256 verification")
+            source.stop()
+            target = Cluster(root / "dst", bindir)
+            cleanup.callback(target.stop)
+            target.start()
+            # PostgreSQL logical archives do not include global roles. Recreate
+            # only the known fixture roles in the independently initialized target.
+            target.fixture("""
+                CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB
+                    NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+                CREATE ROLE north_signal_app LOGIN NOSUPERUSER NOCREATEDB
+                    NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+            """)
+            target.client("pg_restore", "--exit-on-error", "--single-transaction",
+                          "-d", "fixture", decrypted)
+            verify(target)
+            print("PASS: independent PostgreSQL 17 restoration, portfolio ownership, "
+                  "RLS, restricted access and runtime DDL denial")
+    print("PASS: disposable clusters and temporary backup files cleaned up")
+
+
+if __name__ == "__main__":
+    main()

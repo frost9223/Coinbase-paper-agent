@@ -10,12 +10,17 @@ import sqlalchemy as sa
 from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import account_mail, auth, billing, identity, research
+from . import account_mail, auth, billing, identity, research, private_db
 from .db import accounts, migrate
 
 
 def install(app):
     directory = Path(app.instance_path)
+    schema = os.getenv("NORTH_DB_SCHEMA", "")
+    if schema not in ("", private_db.SCHEMA):
+        raise private_db.BoundaryError("Unsupported private database schema.")
+    if schema and not os.getenv("DATABASE_URL"):
+        raise private_db.BoundaryError("Private storage requires an explicit database URL.")
     database = os.environ.get("DATABASE_URL") or f"sqlite:///{directory / 'north-signal.sqlite3'}"
     url = make_url(database)
     if url.drivername in {"postgres", "postgresql"}:
@@ -63,7 +68,8 @@ def install(app):
         OPENAI_KEY=os.getenv("OPENAI_API_KEY", ""),
         OPENAI_MODEL=os.getenv("OPENAI_MODEL", ""),
     )
-    engine = sa.create_engine(url, pool_pre_ping=True, hide_parameters=True)
+    engine = (private_db.private_engine(database) if schema else
+              sa.create_engine(url, pool_pre_ping=True, hide_parameters=True))
     app.extensions["north_db"] = engine
     account_mail.install(app)
     for blueprint in (auth.pages, billing.pages, research.pages):
@@ -145,5 +151,14 @@ def install(app):
             directory / "north-signal.sqlite3"
         ):
             directory.mkdir(exist_ok=True, mode=0o700)
-        migrate(engine)
+        if schema:
+            migration = private_db.migration_engine(database, os.getenv("NORTH_MIGRATION_DATABASE_URL", ""))
+            try:
+                migrate(migration, private=True)
+            except Exception:
+                raise click.ClickException("Private migration failed; inspect approved database metadata without logging credentials.") from None
+            finally:
+                migration.dispose()
+        else:
+            migrate(engine)
         click.echo("Account database is at the current revision.")

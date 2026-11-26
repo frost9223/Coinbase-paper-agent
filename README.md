@@ -79,6 +79,10 @@ The worker posts one plaintext account message to the fixed MailerSend HTTPS end
 
 Before hosted testing, verify a persistent migrated account database, a stable shared signing key, approved recipient/sender restrictions and a supported worker execution method on the existing plan. Both web and worker must share the same database and signing key. No new worker, database, plan upgrade or production configuration is authorized by this change. An API test accepting a message must be followed by confirmation of actual inbox delivery and account verification/reset; do not treat a provider acknowledgment or mocked tests as live acceptance.
 
+## Private account storage (Phase 2D)
+
+The optional `north_signal` PostgreSQL schema uses separate runtime and migration roles, verified TLS and a fail-closed database boundary. It is disabled by default. See [private storage proposal and runbook](docs/phase-2d-private-storage.md) for provisioning, backup, migration and rollback gates. No hosted schema changes are included in deployment.
+
 ## Staged Supabase identity bridge (Phase 2C)
 
 The optional bridge links an existing verified North Signal account to its verified Supabase identity through explicit password proof. It does not merge account records or automatically link by email. Both identity/Apple flags default off. See [Phase 2C identity design](docs/phase-2c-identity.md) for security boundaries, the unapplied additive migration, limited session behavior, Apple preparation and required acceptance gates. Do not enable it in hosted production until the remaining identity and database gates are met.

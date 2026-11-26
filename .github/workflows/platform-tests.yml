@@ -45,3 +45,7 @@ jobs:
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python tests/browser_smoke.py
+  recovery:
+    if: github.ref == 'refs/heads/north-signal-phase-2d'
+    needs: platform
+    uses: ./.github/workflows/recovery-tests.yml

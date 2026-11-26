@@ -62,12 +62,20 @@ def engine():
     return current_app.extensions["north_db"]
 
 
-def migrate(db, revision="head"):
+def migrate(db, revision="head", *, private=False):
     cfg = Config()
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
     with db.begin() as conn:
+        if private:
+            from . import private_db
+            if revision != "head":
+                raise private_db.BoundaryError("Private migrations must target head.")
+            private_db.prepare_migration(conn)
+            cfg.attributes["version_table_schema"] = private_db.SCHEMA
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, revision)
+        if private:
+            private_db.secure_migration(conn)
 
 
 def reserve(scope, limit, seconds):
