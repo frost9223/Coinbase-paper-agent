@@ -336,6 +336,35 @@ class PrivatePostgresTests(unittest.TestCase):
         with engine.connect() as conn:
             self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(events)), 2)
 
+        # Recovery rotates the old session and preserves the account identity.
+        old_cookie = client.get_cookie("north_session").value
+        self.assertEqual(client.post("/forgot-password", data={
+            "email": email, "csrf": self.csrf(client, "/forgot-password"),
+        }).status_code, 200)
+        with app.app_context():
+            self.assertEqual(mail_worker.deliver_batch(), 1)
+        resets = [item.read_text() for item in Path(app.config["MAIL_DIRECTORY"]).glob("*.eml")
+                  if "Subject: Reset" in item.read_text()]
+        self.assertEqual(len(resets), 1)
+        code = re.search(r"code is ([A-Z2-7-]+)", resets[0]).group(1)
+        new_password = "new disposable fixture passphrase"
+        self.assertEqual(client.post("/reset-password", data={
+            "csrf": self.csrf(client, "/reset-password"), "email": email,
+            "code": code, "password": new_password,
+        }).status_code, 200)
+        old_client = app.test_client()
+        old_client.set_cookie("north_session", old_cookie)
+        self.assertEqual(old_client.get("/account").status_code, 302)
+        self.assertEqual(client.post("/login", data={
+            "csrf": self.csrf(client, "/login"), "email": email, "password": password,
+        }).status_code, 401)
+        self.assertEqual(client.post("/login", data={
+            "csrf": self.csrf(client, "/login"), "email": email, "password": new_password,
+        }).status_code, 303)
+        with engine.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(accounts.c.session_version).where(
+                accounts.c.email == email)), 1)
+
     def test_private_flask_fails_closed_without_sqlite_fallback(self):
         app = self.private_app()
         client = app.test_client()
@@ -428,9 +457,43 @@ class PrivatePostgresTests(unittest.TestCase):
         with self.admin.begin() as conn:
             conn.exec_driver_sql(f"CREATE ROLE {extra} NOLOGIN")
         try:
-            with self.owner.begin() as conn:
-                conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA north_signal TO {extra}")
-                conn.exec_driver_sql(f"GRANT SELECT (email) ON north_signal.accounts TO {extra}")
+            # Exercise each independent ACL path, not a combined grant that
+            # might only prove that the first of three checks works.
+            for privilege, target in (
+                ("USAGE", "SCHEMA north_signal"),
+                ("SELECT", "TABLE north_signal.accounts"),
+                ("SELECT (email)", "TABLE north_signal.accounts"),
+            ):
+                with self.subTest(privilege=privilege, target=target):
+                    with self.owner.begin() as conn:
+                        conn.exec_driver_sql(f"GRANT {privilege} ON {target} TO {extra}")
+                    try:
+                        with self.assertRaises(sa.exc.OperationalError):
+                            with self.runtime.connect():
+                                pass
+                        with self.assertRaises(p.BoundaryError):
+                            migrate(self.owner, private=True)
+                    finally:
+                        with self.owner.begin() as conn:
+                            conn.exec_driver_sql(f"REVOKE {privilege} ON {target} FROM {extra}")
+        finally:
+            with self.admin.begin() as conn:
+                conn.exec_driver_sql(f"DROP ROLE {extra}")
+        with self.runtime.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
+
+
+    def test_private_boundary_rejects_trigger_from_outside_schema(self):
+        migrate(self.owner, private=True)
+        name = "north_test_trigger_" + uuid.uuid4().hex[:12]
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql(
+                f"CREATE FUNCTION public.{name}() RETURNS trigger "
+                "LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END;'")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {name} BEFORE INSERT ON north_signal.accounts "
+                f"FOR EACH ROW EXECUTE FUNCTION public.{name}()")
+        try:
             with self.assertRaises(sa.exc.OperationalError):
                 with self.runtime.connect():
                     pass
@@ -438,8 +501,7 @@ class PrivatePostgresTests(unittest.TestCase):
                 migrate(self.owner, private=True)
         finally:
             with self.admin.begin() as conn:
-                conn.exec_driver_sql(f"REVOKE SELECT (email) ON north_signal.accounts FROM {extra}")
-                conn.exec_driver_sql(f"REVOKE USAGE ON SCHEMA north_signal FROM {extra}")
-                conn.exec_driver_sql(f"DROP ROLE {extra}")
+                conn.exec_driver_sql(f"DROP TRIGGER {name} ON north_signal.accounts")
+                conn.exec_driver_sql(f"DROP FUNCTION public.{name}()")
         with self.runtime.connect() as conn:
             self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
