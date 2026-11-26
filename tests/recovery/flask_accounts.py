@@ -43,6 +43,33 @@ def seed_accounts(cluster):
         engine.dispose()
 
 
+def verify_administrator_grant_drift(cluster):
+    """A legitimate creator membership must not mask additional grants."""
+    runtime = socket_engine(cluster, private_db.APP_ROLE)
+    try:
+        for role in (private_db.APP_ROLE, private_db.MIGRATION_ROLE):
+            for recipient, flags in (
+                ("postgres", "SET TRUE, INHERIT FALSE, ADMIN FALSE"),
+                ("postgres", "SET FALSE, INHERIT TRUE, ADMIN FALSE"),
+                ("authenticated", "SET FALSE, INHERIT FALSE, ADMIN TRUE"),
+            ):
+                cluster.fixture(f"GRANT {role} TO {recipient} WITH {flags}", "postgres")
+                try:
+                    with runtime.connect() as conn:
+                        private_db.verify_grants(conn)
+                except private_db.BoundaryError as exc:
+                    if str(exc) != "Unexpected membership in a private database role.":
+                        raise
+                else:
+                    raise AssertionError("Unexpected protected-role membership accepted")
+                finally:
+                    cluster.fixture(f"REVOKE {role} FROM {recipient} GRANTED BY postgres", "postgres")
+        with runtime.connect() as conn:
+            private_db.verify_grants(conn)
+    finally:
+        runtime.dispose()
+
+
 def verify_accounts(cluster):
     revision = cluster.fixture("SELECT version_num FROM north_signal.alembic_version")
     if revision != "0003_identity_links":

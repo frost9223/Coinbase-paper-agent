@@ -13,7 +13,7 @@ import tempfile
 from contextlib import ExitStack
 
 from check_encryption import round_trip
-from flask_accounts import seed_accounts, verify_accounts
+from flask_accounts import seed_accounts, verify_accounts, verify_administrator_grant_drift
 
 HERE = Path(__file__).resolve().parent
 MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
@@ -74,6 +74,23 @@ class Cluster:
         return self.sql(statement, user, db="fixture")
 
 
+def prepare_project_admin(cluster):
+    cluster.fixture("CREATE ROLE postgres LOGIN CREATEROLE NOSUPERUSER NOINHERIT")
+    cluster.fixture("GRANT CREATE ON DATABASE fixture TO postgres")
+
+
+def verify_creator_memberships(cluster):
+    rows = cluster.fixture("""
+        SELECT roleid::regrole::text FROM pg_auth_members
+        WHERE member = 'postgres'::regrole AND admin_option
+          AND NOT set_option AND NOT inherit_option
+          AND roleid IN ('north_signal_app'::regrole, 'north_signal_migrator'::regrole)
+        ORDER BY 1
+    """)
+    require(rows.splitlines() == ["north_signal_app", "north_signal_migrator"],
+            "Expected managed administrator memberships")
+
+
 def seed(source):
     source.fixture("""
         CREATE SCHEMA auth;
@@ -84,11 +101,14 @@ def seed(source):
         GRANT USAGE ON SCHEMA auth TO authenticated;
     """)
     source.fixture(MIGRATION.read_text())
-    source.fixture((HERE / "provisioning.PROPOSAL.sql").read_text())
+    prepare_project_admin(source)
+    source.fixture((HERE / "provisioning.PROPOSAL.sql").read_text(), "postgres")
+    verify_creator_memberships(source)
     source.fixture("ALTER ROLE north_signal_migrator LOGIN")
     seed_accounts(source)
+    source.fixture("ALTER ROLE north_signal_app LOGIN")
+    verify_administrator_grant_drift(source)
     source.fixture(f"""
-        ALTER ROLE north_signal_app LOGIN;
         INSERT INTO auth.users VALUES ('{OWNER1}'), ('{OWNER2}');
         INSERT INTO public.paper_portfolios (user_id,portfolios,revision) VALUES
           ('{OWNER1}', '{{"BTC-USD":{{"balance":123}}}}', 3),
@@ -154,12 +174,14 @@ def main():
             target.start()
             # PostgreSQL logical archives do not include global roles. Recreate
             # only the known fixture roles in the independently initialized target.
+            prepare_project_admin(target)
             target.fixture("""
                 CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB
                     NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
                 CREATE ROLE north_signal_app LOGIN NOSUPERUSER NOCREATEDB
                     NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-            """)
+            """, "postgres")
+            verify_creator_memberships(target)
             target.client("pg_restore", "--exit-on-error", "--single-transaction",
                           "-d", "fixture", decrypted)
             verify(target)
