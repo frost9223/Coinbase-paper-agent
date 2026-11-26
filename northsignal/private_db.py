@@ -76,6 +76,21 @@ def schema_check(conn, *, migration=False):
         raise BoundaryError("Unexpected private database object owner or type.")
     if not migration and any(not row["relrowsecurity"] for row in objects):
         raise BoundaryError("Private database row-level security is not enabled.")
+    # Routines and user-defined triggers can execute code outside the expected
+    # table/policy boundary. This schema needs neither.
+    if conn.scalar(sa.text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = :schema
+        ) OR EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = :schema AND NOT t.tgisinternal
+        )
+    """), {"schema": SCHEMA}):
+        raise BoundaryError("Unexpected private database routine or trigger.")
     names = {row["relname"] for row in objects}
     policies = conn.execute(sa.text("""
         SELECT tablename, policyname, roles::text AS roles, cmd, qual, with_check
@@ -171,8 +186,35 @@ def secure_migration(conn):
 
 
 def verify_grants(conn):
-    # Evaluate the complete effective ACL in two catalog queries, not dozens of
-    # network round trips on each application connection.
+    # Explicit grants to unlisted roles must fail even when they do not affect
+    # the effective privileges of the four named runtime/client roles today.
+    if conn.scalar(sa.text("""
+        WITH allowed AS (
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname IN ('north_signal_app', 'north_signal_migrator')
+        ), grants AS (
+            SELECT x.grantee FROM pg_catalog.pg_namespace n
+            CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) x
+            WHERE n.nspname = 'north_signal'
+            UNION ALL
+            SELECT x.grantee FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) x
+            WHERE n.nspname = 'north_signal'
+            UNION ALL
+            SELECT x.grantee FROM pg_catalog.pg_attribute a
+            JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
+            WHERE n.nspname = 'north_signal' AND a.attnum > 0
+                AND NOT a.attisdropped
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM grants WHERE grantee NOT IN (SELECT oid FROM allowed)
+        )
+    """)):
+        raise BoundaryError("Unexpected private database grant recipient.")
+    # Audit the effective privileges of the named runtime and client roles.
     roles = conn.execute(sa.text("""
         SELECT r.rolname,
                pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE') AS can_use,

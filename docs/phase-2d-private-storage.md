@@ -45,3 +45,22 @@ python -m flask --app web db-upgrade
 A failed migration transaction must leave the previous state unchanged. Stop on unexpected permissions, objects or data. Retain the last verified deployment and previous storage configuration plus a tested restore. If activation fails, freeze new writes, reconcile any new records, and revert application and storage under separate approval. Never silently fall back to empty SQLite, automatically drop the private schema, restore over live data, or duplicate mail/billing operations. Record only non-sensitive revisions, counts and test evidence.
 
 No hosted migrations, role creation, credential changes, spending or production activation are authorized by this development branch.
+
+## Phase 2D.1 acceptance additions (pending execution)
+
+The prior Platform checks #5 passed on ef38100; that evidence does not cover
+later commits. The added tests use the disposable PostgreSQL fixture and the
+real Flask account/research/billing installation with the restricted runtime
+role. Stripe and market data are mocked; account mail stays in a temporary
+local inbox. The loopback TLS exception is test-only; hosted TLS is unverified.
+The tests exercise registration, verification, login, subscription event
+deduplication, entitlement revocation, fail-closed requests and rollback
+after injected failures both on an empty schema and with existing data.
+Additional checks reject unexpected routines, user-defined triggers and
+explicit schema/table/column grants to unlisted roles. The application role's
+backend policy permits all rows, so application authorization remains required.
+Other schemas, database-wide privileges, actual hosted account inventory,
+backup restoration and hosted provider/TLS behavior remain separate gates.
+Run the existing manual-only Platform checks on the exact new head only after
+confirming included Actions allowance; inspect PostgreSQL test names and skips.
+Do not interpret authored tests as passing tests or enable any hosted feature.

@@ -1,12 +1,24 @@
 """Private database boundary tests. PostgreSQL tests use only a disposable loopback fixture."""
+import hashlib
+import hmac
+import json
 import os
+import re
+import tempfile
+import time
 import unittest
 import uuid
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from flask import Flask
 
 import sqlalchemy as sa
 from sqlalchemy.engine import URL, make_url
 
+from northsignal import account_mail as mail_worker, analytics, install
 from northsignal import private_db as p
+from backtest import backtest
 from northsignal.db import accounts, identity_links, migrate, usage, events, account_mail
 
 
@@ -49,6 +61,14 @@ class PrivateConfigTests(unittest.TestCase):
         self.addCleanup(db.dispose)
         self.assertEqual(db.url.username, p.MIGRATION_ROLE)
         self.assertIsInstance(db.pool, sa.pool.NullPool)
+
+    def test_private_install_rejects_missing_or_invalid_database(self):
+        for value in ("", "sqlite:///must-not-create.sqlite3"):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"NORTH_DB_SCHEMA": p.SCHEMA, "DATABASE_URL": value}, clear=True
+            ):
+                with self.assertRaises(p.BoundaryError):
+                    install(Flask("web"))
 
     def test_private_engine_qualifies_all_unqualified_models(self):
         db = p.private_engine(self.url())
@@ -192,3 +212,234 @@ class PrivatePostgresTests(unittest.TestCase):
         self.assertEqual(row["premium_until"], 123456789)
         self.assertEqual(row["stripe_customer"], "cus_fixture")
         self.assertEqual(row["verified_at"], 1)
+
+
+    def private_app(self):
+        """Exercise the real install/route code with a disposable restricted role."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        app = Flask("web", instance_path=directory.name)
+        app.register_blueprint(backtest)
+        # Only the account/research/billing routes are under test; no market calls.
+        app.add_url_rule("/paper", endpoint="dashboard", view_func=lambda: "Paper fixture")
+        factory = p.private_engine
+
+        def fixture_engine(value):
+            # The sole TLS exception is the already validated loopback test URL.
+            self.assertEqual(make_url(value), self.urls[p.APP_ROLE])
+            return factory(value, require_tls=False)
+
+        with patch.dict(os.environ, {
+            "NORTH_DB_SCHEMA": p.SCHEMA,
+            "DATABASE_URL": self.urls[p.APP_ROLE].render_as_string(hide_password=False),
+            "NORTH_SESSION_SECRET": "disposable-session-key-" * 3,
+            "NORTH_LOCAL_HTTP": "1",
+            "NORTH_MAIL_MODE": "local",
+            "NORTH_AI_ENABLED": "0",
+            "NORTH_IDENTITY_BRIDGE": "0",
+            "NORTH_IDENTITY_APPLE": "0",
+            "NORTH_STRIPE_TEST": "0",
+        }, clear=True), patch.object(p, "private_engine", side_effect=fixture_engine):
+            install(app)
+        app.testing = True
+        engine = app.extensions["north_db"]
+        self.engines.append(engine)
+        self.assertEqual(engine.get_execution_options()["schema_translate_map"], {None: p.SCHEMA})
+        return app
+
+    def csrf(self, client, path):
+        page = client.get(path)
+        self.assertEqual(page.status_code, 200)
+        return re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+
+    def register_private(self, client):
+        email = "private-flow@example.invalid"
+        password = "disposable fixture passphrase"
+        response = client.post("/register", data={
+            "email": email, "password": password, "csrf": self.csrf(client, "/register"),
+        })
+        self.assertEqual(response.status_code, 303)
+        return email, password
+
+    def test_private_flask_account_and_subscription_flow(self):
+        migrate(self.owner, private=True)
+        app = self.private_app()
+        client = app.test_client()
+        engine = app.extensions["north_db"]
+        with engine.connect() as conn:
+            self.assertEqual(conn.scalar(sa.text("SELECT current_user")), p.APP_ROLE)
+        self.assertEqual(client.get("/account").status_code, 302)
+        with patch("northsignal.analytics.historical_prices") as fetch:
+            self.assertEqual(client.get("/analytics?source=coinbase").status_code, 403)
+            fetch.assert_not_called()
+        email, password = self.register_private(client)
+        self.assertEqual(client.get("/account").status_code, 200)
+        with app.app_context():
+            self.assertEqual(mail_worker.deliver_batch(), 1)
+        messages = list(Path(app.config["MAIL_DIRECTORY"]).glob("*.eml"))
+        self.assertEqual(len(messages), 1)
+        code = re.search(r"code is ([A-Z2-7-]+)", messages[0].read_text()).group(1)
+        self.assertEqual(client.post("/account/email/verify", data={
+            "csrf": self.csrf(client, "/account"), "code": code,
+        }).status_code, 303)
+        self.assertIn(b"Email verified.", client.get("/account").data)
+        self.assertEqual(client.post("/logout", data={
+            "csrf": self.csrf(client, "/account"),
+        }).status_code, 303)
+        self.assertEqual(client.post("/login", data={
+            "email": email, "password": password, "csrf": self.csrf(client, "/login"),
+        }).status_code, 303)
+        self.assertEqual(client.get("/strategy-lab?source=coinbase").status_code, 403)
+        self.assertEqual(client.post("/billing/checkout").status_code, 503)
+
+        # Entirely synthetic sandbox event; no Stripe or Coinbase network calls.
+        app.config.update(
+            BILLING_TEST_ENABLED=True, STRIPE_KEY="sk_test_fixture",
+            STRIPE_SIGNING_SECRET="whsec_fixture", STRIPE_PRICE="price_fixture",
+            PUBLIC_ORIGIN="http://localhost:5000",
+        )
+        with engine.begin() as conn:
+            conn.execute(accounts.update().where(accounts.c.email == email).values(
+                stripe_customer="cus_private_fixture"))
+        api = MagicMock()
+        subscription = {
+            "status": "active", "customer": "cus_private_fixture", "livemode": False,
+            "items": {"data": [{"price": {"id": "price_fixture"},
+                                "current_period_end": int(time.time()) + 600}]},
+        }
+        api.subscriptions.list.return_value.auto_paging_iter.return_value = [subscription]
+
+        def webhook(event_id):
+            stamp = int(time.time())
+            payload = json.dumps({
+                "id": event_id, "object": "event", "type": "customer.subscription.updated",
+                "livemode": False, "created": stamp,
+                "data": {"object": {"customer": "cus_private_fixture"}},
+            }).encode()
+            digest = hmac.new(b"whsec_fixture", str(stamp).encode() + b"." + payload,
+                              hashlib.sha256).hexdigest()
+            return client.post("/billing/webhook", data=payload, content_type="application/json",
+                               headers={"Stripe-Signature": f"t={stamp},v1={digest}"})
+
+        with patch("northsignal.billing.service", return_value=api):
+            self.assertEqual(webhook("evt_private_grant").status_code, 204)
+            self.assertEqual(webhook("evt_private_grant").status_code, 204)
+            self.assertEqual(api.subscriptions.list.call_count, 1)
+            self.assertIn(b"Premium", client.get("/account").data)
+            sample = analytics.snapshot("sample", "BTC-USD", 120, analytics.SAMPLE_END)
+            with patch("northsignal.research.analytics.snapshot", return_value=sample) as snapshot:
+                self.assertEqual(client.get("/analytics?source=coinbase").status_code, 200)
+                self.assertEqual(snapshot.call_args.args[0], "coinbase")
+            subscription["status"] = "canceled"
+            self.assertEqual(webhook("evt_private_revoke").status_code, 204)
+            self.assertEqual(client.get("/analytics?source=coinbase").status_code, 403)
+        with engine.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(events)), 2)
+
+    def test_private_flask_fails_closed_without_sqlite_fallback(self):
+        app = self.private_app()
+        client = app.test_client()
+        engine = app.extensions["north_db"]
+
+        def register():
+            return client.post("/register", data={
+                "email": "blocked@example.invalid", "password": "disposable fixture passphrase",
+                "csrf": self.csrf(client, "/register"),
+            })
+
+        self.assertEqual(register().status_code, 503)
+        self.assertIs(app.extensions["north_db"], engine)
+        self.assertEqual(client.get("/pricing").status_code, 200)
+        migrate(self.owner, private=True)
+        self.register_private(client)
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql("REVOKE SELECT ON north_signal.accounts FROM north_signal_app")
+        try:
+            response = client.get("/account")
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn(b"postgresql", response.data)
+            self.assertNotIn(b"private-flow@example.invalid", response.data)
+            self.assertIs(app.extensions["north_db"], engine)
+            self.assertEqual(app.extensions["north_db"].dialect.name, "postgresql")
+            self.assertEqual(list(Path(app.instance_path).glob("*.sqlite*")), [])
+        finally:
+            migrate(self.owner, private=True)
+        self.assertEqual(client.get("/account").status_code, 200)
+
+    def test_private_migration_rolls_back_schema_grants_and_existing_data(self):
+        secure = p.secure_migration
+
+        def fail_after_hardening(conn):
+            secure(conn)
+            raise p.BoundaryError("Injected disposable migration failure")
+
+        with patch.object(p, "secure_migration", side_effect=fail_after_hardening):
+            with self.assertRaisesRegex(p.BoundaryError, "Injected"):
+                migrate(self.owner, private=True)
+        with self.admin.connect() as conn:
+            self.assertEqual(sa.inspect(conn).get_table_names(schema=p.SCHEMA), [])
+            self.assertFalse(conn.scalar(sa.text(
+                "SELECT has_schema_privilege('north_signal_app', 'north_signal', 'USAGE')")))
+        migrate(self.owner, private=True)
+        account_id = uuid.uuid4().hex
+        with self.runtime.begin() as conn:
+            conn.execute(accounts.insert().values(
+                id=account_id, email="rollback@example.invalid", password_hash="fixture",
+                premium_until=12345))
+        with self.owner.connect() as conn:
+            revision = conn.scalar(sa.text("SELECT version_num FROM north_signal.alembic_version"))
+
+        def fail_after_changes(conn):
+            secure(conn)
+            conn.execute(sa.text("UPDATE north_signal.accounts SET premium_until=0"))
+            conn.execute(sa.text("UPDATE north_signal.alembic_version SET version_num='injected'"))
+            conn.exec_driver_sql("REVOKE SELECT ON north_signal.accounts FROM north_signal_app")
+            raise p.BoundaryError("Injected disposable migration failure")
+
+        with patch.object(p, "secure_migration", side_effect=fail_after_changes):
+            with self.assertRaisesRegex(p.BoundaryError, "Injected"):
+                migrate(self.owner, private=True)
+        with self.owner.connect() as conn:
+            self.assertEqual(conn.scalar(sa.text(
+                "SELECT version_num FROM north_signal.alembic_version")), revision)
+        with self.runtime.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(accounts.c.premium_until).where(
+                accounts.c.id == account_id)), 12345)
+
+    def test_private_boundary_rejects_unexpected_routines(self):
+        migrate(self.owner, private=True)
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE FUNCTION north_signal.unexpected() RETURNS integer "
+                "LANGUAGE sql AS 'SELECT 1'")
+        with self.assertRaises(sa.exc.OperationalError):
+            with self.runtime.connect():
+                pass
+        with self.assertRaises(p.BoundaryError):
+            migrate(self.owner, private=True)
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql("DROP FUNCTION north_signal.unexpected()")
+        with self.runtime.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
+
+    def test_private_boundary_rejects_grants_to_unlisted_roles(self):
+        migrate(self.owner, private=True)
+        extra = "north_test_extra_" + uuid.uuid4().hex[:12]
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql(f"CREATE ROLE {extra} NOLOGIN")
+        try:
+            with self.owner.begin() as conn:
+                conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA north_signal TO {extra}")
+                conn.exec_driver_sql(f"GRANT SELECT (email) ON north_signal.accounts TO {extra}")
+            with self.assertRaises(sa.exc.OperationalError):
+                with self.runtime.connect():
+                    pass
+            with self.assertRaises(p.BoundaryError):
+                migrate(self.owner, private=True)
+        finally:
+            with self.admin.begin() as conn:
+                conn.exec_driver_sql(f"REVOKE SELECT (email) ON north_signal.accounts FROM {extra}")
+                conn.exec_driver_sql(f"REVOKE USAGE ON SCHEMA north_signal FROM {extra}")
+                conn.exec_driver_sql(f"DROP ROLE {extra}")
+        with self.runtime.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(accounts)), 0)
