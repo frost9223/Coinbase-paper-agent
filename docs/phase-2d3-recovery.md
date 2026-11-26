@@ -1,35 +1,34 @@
 # Phase 2D.3: synthetic backup and recovery acceptance
 
-Status: prepared; PostgreSQL 17 recovery workflow not yet executed. PR #4 remains draft.
-Baseline: Phase 2D.1 at 4f62e7a, Platform checks #6 (50 PostgreSQL tests passed).
-The new commit requires fresh evidence.
+Platform checks #9 passed at cf15ec9 using a representative private table.
+The expanded rehearsal requires a fresh run on the account-recovery branch.
 
 ## Running the recovery workflow
 
 New workflows that only exist on a development branch cannot be directly manually
 dispatched until present on the default branch. Therefore the existing manual
 Platform checks workflow invokes Backup and Recovery Checks as a local reusable
-workflow at the selected commit. Select north-signal-phase-2d only after the
+workflow at the selected commit. Select phase-2d-account-recovery for the expanded rehearsal only after the
 owner confirms sufficient included Actions minutes for both jobs. No push
 trigger, production secrets, uploaded dumps or hosted database connections.
 The recovery job is branch-restricted, read-only checkout, ten-minute timeout.
 It builds a disposable image from postgres:17-bookworm and public Debian
 packages; the actual rehearsal runs without a network, as an unprivileged
-user with read-only source mounts and temporary writable storage. The major
+user with read-only image containing the test and application sources and temporary writable storage. The major
 version is fixed; exact image/package versions are not pinned to immutable
 digests and may change. Review results on the exact commit.
 
 The rehearsal creates two independent temporary clusters with private Unix
 sockets and no TCP. It seeds synthetic data using the checked-in portfolio
-migration and a minimal mock of Supabase Auth, plus a representative private
-account table. It encrypts the actual pg_dump archive using AES-256, verifies
+migration and a minimal mock of Supabase Auth, plus the application schema created by its real Alembic migrations. It encrypts the actual pg_dump archive using AES-256, verifies
 SHA-256 after decryption, stops the source, and restores into the independent
 target after recreating fixture roles. It checks counts, two-owner isolation,
 portfolio revisions, private schema ownership/RLS, denied client access and
-runtime DDL denial. Only synthetic data is involved. The full Flask migration
-and permission audit are covered separately by Platform checks; full actual
-Flask schema restore, Supabase managed Auth/Storage recovery, global role
-backup, hosted TLS and production data restoration are NOT established.
+runtime DDL denial. Only synthetic data is involved. It also checks the account migration revision, synthetic password sign-in,
+session version, subscription entitlement, identity link, mail queue and
+billing and quota records before and after restore. Supabase managed
+Auth/Storage, global role backups, hosted TLS and production data restoration
+remain separate acceptance gates.
 
 ## Production backup procedure (not authorized for execution)
 

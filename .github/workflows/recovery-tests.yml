@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   recovery:
-    if: github.ref == 'refs/heads/north-signal-phase-2d'
+    if: github.ref == 'refs/heads/north-signal-phase-2d' || github.ref == 'refs/heads/phase-2d-account-recovery'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -15,9 +15,18 @@ jobs:
           persist-credentials: false
       - name: Build disposable PostgreSQL 17 test image
         run: |
-          docker build --pull -t north-signal-recovery:ci - <<'DOCKERFILE'
+          docker build --pull -t north-signal-recovery:ci -f - . <<'DOCKERFILE'
           FROM postgres:17-bookworm
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 gnupg && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends python3-venv gnupg && rm -rf /var/lib/apt/lists/*
+          COPY requirements-render.txt /tmp/requirements-render.txt
+          RUN python3 -m venv /opt/recovery && /opt/recovery/bin/pip install --no-cache-dir -r /tmp/requirements-render.txt
+          WORKDIR /repo
+          COPY agent.py backtest.py ./
+          COPY northsignal northsignal
+          COPY migrations migrations
+          COPY templates templates
+          COPY tests/recovery tests/recovery
+          COPY supabase/migrations supabase/migrations
           DOCKERFILE
       - name: Synthetic encrypted dump and independent restore
         run: |
@@ -25,6 +34,5 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
             --shm-size 128m --cap-drop ALL --security-opt no-new-privileges \
             --user postgres -e HOME=/tmp \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/tests/recovery,target=/repo/tests/recovery,readonly" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/supabase/migrations,target=/repo/supabase/migrations,readonly" \
-            --entrypoint python3 north-signal-recovery:ci /repo/tests/recovery/rehearse_postgres.py
+            -e PYTHONPATH=/repo -e PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint /opt/recovery/bin/python north-signal-recovery:ci /repo/tests/recovery/rehearse_postgres.py

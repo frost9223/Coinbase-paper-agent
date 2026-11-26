@@ -17,18 +17,9 @@ The proposed roles are north_signal_migrator (owns the schema and tables) and no
 | alembic_version | none |
 
 ## Provisioning proposal (not an executable migration)
-Review the schema and role inventory first. Confirm no existing north_signal schema or role names and no legacy account tables requiring transfer. Do not reuse or replace existing objects. Confirm the project identity and plan limits, and that the administrative operator can create a schema owned by the designated migration role. An authorized operator may later provision the roles initially as NOLOGIN, with no elevated flags, no memberships, and no password in source. For review only:
+Review the schema and role inventory first. Confirm no existing north_signal schema or role names and no legacy account tables requiring transfer. Do not reuse or replace existing objects. Confirm the project identity and plan limits, and that the administrative operator can create a schema owned by the designated migration role. An authorized operator may later provision the roles initially as NOLOGIN, without elevated privileges or passwords in source. Review the [tested role and schema provisioning proposal](../tests/recovery/provisioning.PROPOSAL.sql).
 
-```sql
-BEGIN;
-CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-CREATE ROLE north_signal_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-CREATE SCHEMA north_signal AUTHORIZATION north_signal_migrator;
-REVOKE ALL ON SCHEMA north_signal FROM PUBLIC, anon, authenticated, service_role, north_signal_app;
-COMMIT;
-```
-
-An authorized administrator must review and adapt this proposal for the hosted role-management rules. In particular, schema creation may require an authorized administrator to hold or temporarily assume the designated owner role. Do not grant elevated memberships to the app or migration roles. If the administrator cannot provision them safely, stop. Enable role login and establish independently generated passwords only in the separately approved secure credential workflow. Do not paste secrets into source, command arguments, chat, screenshots or logs. No SQL above has been applied to Supabase.
+An authorized administrator must review and adapt this proposal for the hosted role-management rules. In particular, schema creation may require an authorized administrator to hold or temporarily assume the designated owner role. Do not grant elevated memberships to the app or migration roles. If the administrator cannot provision them safely, stop. Enable role login and establish independently generated passwords only in the separately approved secure credential workflow. Do not paste secrets into source, command arguments, chat, screenshots or logs. The linked proposal has not been applied to Supabase.
 
 ## Configuration
 Private storage remains off unless NORTH_DB_SCHEMA=north_signal is explicitly set. When enabled, DATABASE_URL must be an explicit PostgreSQL psycopg connection for north_signal_app. Use Supabase direct or session pooler on port 5432, not transaction pooler. For shared pooler, verify both users use the same project suffix. Use sslmode=verify-full and a trusted server CA file (sslrootcert); obtain the current official certificate and establish an approved storage location. Use distinct role passwords. Keep the migration-only NORTH_MIGRATION_DATABASE_URL exclusively in the approved one-shot environment, never in the long-lived Render web environment. Keep the stable NORTH_SESSION_SECRET secure.

@@ -4,16 +4,7 @@
 NORTH_DB_SCHEMA defaults to blank, preserving existing database configuration. Setting it to north_signal requires an explicit verified PostgreSQL connection; no fallback to SQLite. Do not enable this mode, provision roles, change Render settings, or migrate hosted data without separate authorization. Preserve existing public paper_portfolios and its owner-scoped policies, and keep identity/Apple features off. Hosted storage and quota acceptance remain unverified.
 
 ## Role and schema proposal
-Before executing any SQL, confirm the approved project's plan, quotas, backups, existing role names, schemas, permissions, role memberships and legacy account data. Confirm north_signal is not exposed by the Data API. Stop on conflicts or uncertain ownership. The following is an unapplied administrator proposal, not application startup SQL:
-
-```sql
-BEGIN;
-CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-CREATE ROLE north_signal_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-CREATE SCHEMA north_signal AUTHORIZATION north_signal_migrator;
-REVOKE ALL ON SCHEMA north_signal FROM PUBLIC, anon, authenticated, service_role, north_signal_app;
-COMMIT;
-```
+Before executing any SQL, confirm the approved project's plan, quotas, backups, existing role names, schemas, permissions, role memberships and legacy account data. Confirm north_signal is not exposed by the Data API. Stop on conflicts or uncertain ownership. The [unapplied provisioning proposal](../tests/recovery/provisioning.PROPOSAL.sql) assumes the project's non-superuser `postgres` administrator has CREATEROLE and CREATE on the target database. In PostgreSQL 16 and later, each new protected role has a bootstrap-issued administrative membership back to its creator. The audit permits that membership only for the designated administrator with ADMIN true, SET false and INHERIT false. This administrator is trusted to manage roles. The transaction temporarily grants SET for schema ownership and revokes that separate grant before commit.
 
 Separately provision unique login credentials using an approved secure mechanism (for example psql interactive password entry), and enable LOGIN only after provisioning. Never paste secrets into SQL history, chat, GitHub or logs. Neither role may inherit elevated roles. The runtime role must not own or create application tables. Verify that role creation and connection are supported on the existing plan; do not fall back to using the database owner on the web service. Audit inherited database-wide and other-schema privileges separately; do not globally revoke privileges or disrupt Supabase Auth/portfolio workloads.
 

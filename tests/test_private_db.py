@@ -168,6 +168,24 @@ class PrivatePostgresTests(unittest.TestCase):
                 c.exec_driver_sql("DROP TABLE public.accounts")
 
 
+    def test_protected_role_memberships_block_runtime_and_migration(self):
+        migrate(self.owner, private=True)
+        for role in (p.APP_ROLE, p.MIGRATION_ROLE):
+            with self.subTest(role=role):
+                with self.admin.begin() as conn:
+                    conn.exec_driver_sql(f"GRANT {role} TO authenticated")
+                try:
+                    with self.assertRaises(sa.exc.OperationalError):
+                        with self.runtime.connect():
+                            pass
+                    with self.assertRaises(p.BoundaryError):
+                        migrate(self.owner, private=True)
+                finally:
+                    with self.admin.begin() as conn:
+                        conn.exec_driver_sql(f"REVOKE {role} FROM authenticated")
+                with self.runtime.connect() as conn:
+                    self.assertEqual(conn.scalar(sa.text("SELECT current_user")), p.APP_ROLE)
+
     def test_private_runtime_detects_permission_drift(self):
         migrate(self.owner, private=True)
         with self.admin.begin() as c:
