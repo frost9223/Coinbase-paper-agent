@@ -1,0 +1,30 @@
+name: Backup and Recovery Checks
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    if: github.ref == 'refs/heads/north-signal-phase-2d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build disposable PostgreSQL 17 test image
+        run: |
+          docker build --pull -t north-signal-recovery:ci - <<'DOCKERFILE'
+          FROM postgres:17-bookworm
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 gnupg && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+      - name: Synthetic encrypted dump and independent restore
+        run: |
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --shm-size 128m --cap-drop ALL --security-opt no-new-privileges \
+            --user postgres -e HOME=/tmp \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests/recovery,target=/repo/tests/recovery,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/supabase/migrations,target=/repo/supabase/migrations,readonly" \
+            --entrypoint python3 north-signal-recovery:ci /repo/tests/recovery/rehearse_postgres.py
