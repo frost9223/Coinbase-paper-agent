@@ -188,6 +188,16 @@ def secure_migration(conn):
 def verify_grants(conn):
     # Explicit grants to unlisted roles must fail even when they do not affect
     # the effective privileges of the four named runtime/client roles today.
+    # Every indirect membership path ends in a direct grant of a protected
+    # role. Inspect both roles even when checking out a runtime connection.
+    if conn.scalar(sa.text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_auth_members m
+            JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+            WHERE r.rolname IN ('north_signal_app', 'north_signal_migrator')
+        )
+    """)):
+        raise BoundaryError("Unexpected membership in a private database role.")
     if conn.scalar(sa.text("""
         WITH allowed AS (
             SELECT oid FROM pg_catalog.pg_roles

@@ -3,7 +3,7 @@
 
 No input DSNs, production data, TCP listeners, hosted credentials or artifacts.
 The source uses the checked-in portfolio migration with a minimal Auth mock;
-the private schema fixture is NOT the full Flask/Alembic account database.
+the private account schema is built by the application migrations.
 """
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ import tempfile
 from contextlib import ExitStack
 
 from check_encryption import round_trip
+from flask_accounts import seed_accounts, verify_accounts
 
 HERE = Path(__file__).resolve().parent
 MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
@@ -41,7 +42,7 @@ class Cluster:
 
     def start(self):
         self.run("initdb", "-D", self.data, "-U", "rehearsal_admin",
-                 "--auth-local=trust", "--auth-host=reject", "--no-instructions")
+                 "--encoding=UTF8", "--auth-local=trust", "--auth-host=reject", "--no-instructions")
         self.run("pg_ctl", "-D", self.data, "-l", self.root / "pg.log",
                  "-o", f"-c listen_addresses='' -c unix_socket_directories='{self.sock}' "
                        "-c unix_socket_permissions=0700 -p 55432", "-w", "start")
@@ -84,26 +85,19 @@ def seed(source):
     """)
     source.fixture(MIGRATION.read_text())
     source.fixture((HERE / "provisioning.PROPOSAL.sql").read_text())
+    source.fixture("ALTER ROLE north_signal_migrator LOGIN")
+    seed_accounts(source)
     source.fixture(f"""
         ALTER ROLE north_signal_app LOGIN;
         INSERT INTO auth.users VALUES ('{OWNER1}'), ('{OWNER2}');
         INSERT INTO public.paper_portfolios (user_id,portfolios,revision) VALUES
           ('{OWNER1}', '{{"BTC-USD":{{"balance":123}}}}', 3),
           ('{OWNER2}', '{{"ETH-USD":{{"balance":456}}}}', 5);
-        SET ROLE north_signal_migrator;
-        CREATE TABLE north_signal.fixture_accounts (
-          id integer PRIMARY KEY, label text NOT NULL, premium_until bigint NOT NULL);
-        INSERT INTO north_signal.fixture_accounts VALUES (1,'synthetic-only',12345);
-        ALTER TABLE north_signal.fixture_accounts ENABLE ROW LEVEL SECURITY;
-        CREATE POLICY north_signal_backend ON north_signal.fixture_accounts
-          FOR ALL TO north_signal_app USING (true) WITH CHECK (true);
-        GRANT USAGE ON SCHEMA north_signal TO north_signal_app;
-        GRANT SELECT ON north_signal.fixture_accounts TO north_signal_app;
-        RESET ROLE;
     """)
 
 
 def verify(cluster):
+    verify_accounts(cluster)
     require(cluster.fixture("SELECT count(*) FROM auth.users;") == "2", "Auth fixture count")
     require(cluster.fixture("SELECT count(*) FROM public.paper_portfolios;") == "2",
             "Portfolio fixture count")
@@ -116,23 +110,16 @@ def verify(cluster):
             "FROM public.paper_portfolios;", "authenticated")
         require(result == f"{owner}|{balance}|{revision}", "Owner isolation or data mismatch")
     require(cluster.fixture(
-        "SELECT id,label,premium_until FROM north_signal.fixture_accounts;",
-        "north_signal_app") == "1|synthetic-only|12345", "Private fixture mismatch")
-    require(cluster.fixture(
-        "SELECT pg_get_userbyid(relowner),relrowsecurity FROM pg_class "
-        "WHERE oid='north_signal.fixture_accounts'::regclass;") == "north_signal_migrator|t",
-        "Private ownership/RLS mismatch")
-    require(cluster.fixture(
         "SELECT count(*) FROM pg_policies WHERE schemaname='public' "
         "AND tablename='paper_portfolios';") == "3", "Portfolio policies missing")
     require(cluster.fixture(
         "SELECT count(*) FROM pg_policies WHERE schemaname='north_signal' "
-        "AND policyname='north_signal_backend';") == "1", "Private policy missing")
+        "AND policyname='north_signal_backend';") == "5", "Private policies missing")
     require(cluster.fixture(
         "SELECT relrowsecurity FROM pg_class WHERE oid='public.paper_portfolios'::regclass;")
         == "t", "Portfolio RLS disabled")
     cluster.denied("SELECT * FROM public.paper_portfolios;", "anon")
-    cluster.denied("SELECT * FROM north_signal.fixture_accounts;", "authenticated")
+    cluster.denied("SELECT * FROM north_signal.accounts;", "authenticated")
     cluster.denied("CREATE TABLE north_signal.nope(id int);", "north_signal_app")
 
 
