@@ -123,6 +123,7 @@ def install(app):
             csrf=auth.csrf_token,
             mail_enabled=account_mail.configured(),
             identity_enabled=identity.configured(),
+            identity_linked=identity.is_linked,
             signed_in=bool(g.account),
             premium=auth.is_premium(),
             billing_enabled=billing.ready(),

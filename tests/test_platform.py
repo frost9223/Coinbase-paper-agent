@@ -1007,6 +1007,234 @@ class IdentityTests(PlatformCase):
             self.set_bridge(bridge_until=int(time.time()) - 1)
             self.assertNotIn(b'data-active="1"', self.c.get("/paper").data)
 
+    # Slice 3: sign-up from a verified Supabase identity, and unlinking.
+
+    def account_rows(self):
+        with self.db.connect() as conn:
+            return [dict(row) for row in conn.execute(sa.select(accounts)).mappings()]
+
+    def password_login(self, client, password=None, email="qa@example.invalid"):
+        token = re.search(
+            rb'name="csrf" value="([^"]+)"', client.get("/login").data
+        ).group(1).decode()
+        return client.post("/login", data=dict(
+            email=email, password=self.password if password is None else password, csrf=token,
+        ))
+
+    def unlink(self, password=None, csrf=True, client=None):
+        client = client or self.c
+        data = {}
+        if csrf:
+            data["csrf"] = re.search(
+                rb'name="csrf" value="([^"]+)"', client.get("/account").data
+            ).group(1).decode()
+        if password is not None:
+            data["password"] = password
+        return client.post("/account/identity/unlink", data=data)
+
+    def set_password_by_email(self, new_password):
+        email = "qa@example.invalid"
+        token = self.csrf("/forgot-password")
+        self.assertEqual(self.c.post("/forgot-password", data={"email": email, "csrf": token}).status_code, 200)
+        code = self.mail_code("Subject: Reset")
+        res = self.c.post("/reset-password", data=dict(
+            csrf=token, email=email, code=code, password=new_password,
+        ))
+        self.assertEqual(res.status_code, 200)
+
+    def test_sign_up_creates_a_verified_linked_account_with_no_known_password(self):
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        (account,) = self.account_rows()
+        self.assertEqual(account["email"], "qa@example.invalid")
+        self.assertIsNotNone(account["verified_at"])
+        self.assertEqual(self.count_links(), 1)
+        self.assertIn("bridge_until", self.bridge())
+        self.assertEqual(self.c.get("/account").status_code, 200)
+        self.logout_local()
+        self.assertEqual(self.password_login(self.c).status_code, 401)
+        self.assertEqual(self.password_login(self.c, "").status_code, 400)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.scalar(sa.select(sa.func.count()).select_from(jobs)), 0)
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+
+    def test_sign_up_for_an_identity_that_is_already_linked_just_signs_in(self):
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        self.assertEqual(len(self.account_rows()), 1)
+        self.assertEqual(self.count_links(), 1)
+        self.assertIn("bridge_until", self.bridge())
+
+    def test_sign_up_refuses_an_account_that_already_has_the_email_and_changes_nothing(self):
+        self.local_verified()
+        self.logout_local()
+        before = self.account_rows()
+        self.assertEqual(self.exchange("sign-up").status_code, 409)
+        self.assertEqual(self.account_rows(), before)
+        self.assertEqual(self.count_links(), 0)
+        self.assertNotIn("bridge_until", self.bridge())
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+
+    def test_sign_up_reclaims_an_unverified_account_that_was_never_paid_for(self):
+        squatter = self.register()
+        token = self.csrf("/forgot-password")
+        self.assertEqual(
+            self.c.post("/forgot-password", data={"email": "qa@example.invalid", "csrf": token}).status_code, 200
+        )
+        pending_code = self.mail_code("Subject: Reset")
+        old_cookie = self.c.get_cookie("north_session").value
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        (account,) = self.account_rows()
+        self.assertEqual(account["id"], squatter["id"])
+        self.assertIsNotNone(account["verified_at"])
+        self.assertGreater(account["session_version"], squatter["session_version"])
+        self.assertNotEqual(account["password_hash"], squatter["password_hash"])
+        self.assertEqual(self.count_links(), 1)
+        other = app.test_client()
+        other.set_cookie("north_session", old_cookie)
+        self.assertEqual(other.get("/account").status_code, 302)
+        # An emailed code requested before the reclaim is dead, and so is the old password.
+        self.logout_local()
+        reset = dict(csrf=self.csrf("/reset-password"), email="qa@example.invalid",
+                     code=pending_code, password="a different passphrase")
+        self.assertEqual(self.c.post("/reset-password", data=reset).status_code, 400)
+        self.assertEqual(self.password_login(self.c).status_code, 401)
+
+    def test_sign_up_never_reclaims_an_account_with_a_payment_trail(self):
+        self.register()
+        self.logout_local()
+        before = self.account_rows()
+        for column, value in (
+            ("stripe_customer", "cus_fixture"),
+            ("checkout_session", "cs_fixture"),
+            ("premium_until", int(time.time()) + 600),
+        ):
+            with self.subTest(column=column):
+                with self.db.begin() as conn:
+                    conn.execute(accounts.update().values({column: value}))
+                self.assertEqual(self.exchange("sign-up").status_code, 409)
+                self.assertEqual(self.count_links(), 0)
+                with self.db.begin() as conn:
+                    conn.execute(accounts.update().values({column: before[0][column]}))
+        self.assertEqual(self.account_rows(), before)
+
+    def test_sign_up_needs_the_bridge_csrf_a_confirmed_email_and_a_signed_out_browser(self):
+        app.config["IDENTITY_BRIDGE"] = False
+        self.assertEqual(self.exchange("sign-up").status_code, 404)
+        self.get.assert_not_called()
+        app.config["IDENTITY_BRIDGE"] = True
+        self.assertEqual(self.exchange("sign-up", csrf=False).status_code, 400)
+        self.get.assert_not_called()
+        self.user["email_confirmed_at"] = None
+        self.assertEqual(self.exchange("sign-up").status_code, 401)
+        self.user["is_anonymous"] = True
+        self.user["email_confirmed_at"] = "2026-01-01T00:00:00Z"
+        self.assertEqual(self.exchange("sign-up").status_code, 401)
+        self.user["is_anonymous"] = False
+        self.assertEqual(self.account_rows(), [])
+        # Someone already signed in with a password cannot create another account from here.
+        self.register()
+        self.user["email"] = "other@example.invalid"
+        self.assertEqual(self.exchange("sign-up").status_code, 409)
+        self.assertEqual(len(self.account_rows()), 1)
+        self.assertEqual(self.count_links(), 0)
+
+    def test_sign_up_attempts_are_limited_per_email(self):
+        self.local_verified()
+        self.logout_local()
+        results = [self.exchange("sign-up").status_code for _ in range(6)]
+        self.assertEqual(results, [409] * 5 + [429])
+
+    def test_unlink_removes_the_link_ends_linked_sessions_and_allows_a_new_link(self):
+        self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        linked = self.c
+        self.assertEqual(linked.get("/account").status_code, 200)
+        self.c = app.test_client()
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+        self.assertEqual(self.unlink(self.password).status_code, 303)
+        self.assertEqual(self.count_links(), 0)
+        self.assertEqual(linked.get("/account").status_code, 302)  # the linked session ended
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+        self.subject = str(uuid.uuid4())
+        self.user["id"] = self.subject
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.assertEqual(self.count_links(), 1)
+
+    def test_unlink_needs_a_password_session_the_password_and_csrf(self):
+        self.bridge_session()
+        # A linked session cannot unlink, even with the right password.
+        self.assertEqual(self.unlink(self.password).status_code, 403)
+        self.assertEqual(self.count_links(), 1)
+        self.logout_local()
+        # Signed out: sent to sign in, nothing changes.
+        res = self.unlink(self.password, csrf=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(self.count_links(), 1)
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+        self.assertEqual(self.unlink(self.password, csrf=False).status_code, 400)
+        self.assertEqual(self.unlink("not the password").status_code, 403)
+        self.assertEqual(self.unlink().status_code, 403)
+        self.assertEqual(self.count_links(), 1)
+        self.assertEqual(self.unlink(self.password).status_code, 303)
+        self.assertEqual(self.count_links(), 0)
+        # Nothing left to remove.
+        self.assertEqual(self.unlink(self.password).status_code, 409)
+
+    def test_unlink_is_limited_and_off_when_the_bridge_is_off(self):
+        self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        results = [self.unlink("not the password").status_code for _ in range(6)]
+        self.assertEqual(results, [403] * 5 + [429])
+        self.assertEqual(self.count_links(), 1)
+        app.config["IDENTITY_BRIDGE"] = False
+        self.assertEqual(self.unlink(self.password).status_code, 404)
+        self.assertEqual(self.count_links(), 1)
+
+    def test_an_account_made_by_sign_up_can_unlink_only_after_it_sets_a_password(self):
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        self.assertEqual(self.unlink(self.password).status_code, 403)  # linked session
+        self.logout_local()
+        self.set_password_by_email("a brand new passphrase")
+        self.assertEqual(self.password_login(self.c, "a brand new passphrase").status_code, 303)
+        self.assertEqual(self.unlink("a brand new passphrase").status_code, 303)
+        self.assertEqual(self.count_links(), 0)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+
+    def test_unlink_itself_refuses_a_linked_session_even_if_the_write_block_is_bypassed(self):
+        from flask import g, session
+        from werkzeug.exceptions import Forbidden
+        from northsignal import identity
+
+        self.bridge_session()
+        (account,) = self.account_rows()
+        with app.test_request_context("/account/identity/unlink", method="POST"):
+            # Everything else is right: the real account, its session version and its password.
+            g.account = {"id": account["id"]}
+            session["session_version"] = account["session_version"]
+            session["bridge_until"] = int(time.time()) + 100
+            with self.assertRaises(Forbidden):
+                identity.unlink_account(self.password)
+        self.assertEqual(self.count_links(), 1)
+
+    def test_the_account_page_offers_unlink_only_to_a_linked_password_session(self):
+        self.local_verified()
+        self.assertNotIn(b"/account/identity/unlink", self.c.get("/account").data)
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.assertIn(b"/account/identity/unlink", self.c.get("/account").data)
+        app.config["IDENTITY_BRIDGE"] = False
+        self.assertNotIn(b"/account/identity/unlink", self.c.get("/account").data)
+        app.config["IDENTITY_BRIDGE"] = True
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        self.assertNotIn(b"/account/identity/unlink", self.c.get("/account").data)
+
 
 class ProxyTests(unittest.TestCase):
     def peer(self, hops, forwarded):

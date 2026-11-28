@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  REFRESH_MS, SIGNOUT_COOKIE, endServerSession, keepBridgeFresh, refreshBridge, takeSignOutMarker,
+  REFRESH_MS, SIGNOUT_COOKIE, bridgeFailureMessage, endServerSession, keepBridgeFresh, refreshBridge, takeSignOutMarker,
 } from '../static/bridge-session.js';
 
 const clientFor = (userId = 'u1', token = 'tok') => ({
@@ -126,5 +126,16 @@ test('the default timers work in a browser, where timer functions need the windo
   } finally {
     globalThis.setInterval = realSet;
     globalThis.clearInterval = realClear;
+  }
+});
+
+test('failure messages say what to do for the refusals a person can fix', () => {
+  assert.match(bridgeFailureMessage('sign-up', 409), /account already exists.*Link existing account/);
+  assert.match(bridgeFailureMessage('sign-in', 403), /not linked.*create one from this sign-in/);
+  for (const action of ['link', 'sign-in', 'sign-up']) {
+    assert.match(bridgeFailureMessage(action, 429), /Too many attempts/);
+  }
+  for (const [action, status] of [['link', 403], ['link', 409], ['sign-up', 401], ['sign-in', 0], ['sign-in', 503]]) {
+    assert.match(bridgeFailureMessage(action, status), /^Could not continue/);
   }
 });
