@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import account_mail, auth, billing, identity, research, private_db
+from . import account_mail, auth, billing, identity, research, private_db, proxy
 from .db import accounts, migrate
 
 
@@ -72,6 +72,7 @@ def install(app):
               sa.create_engine(url, pool_pre_ping=True, hide_parameters=True))
     app.extensions["north_db"] = engine
     account_mail.install(app)
+    proxy.install(app, os.environ.get("NORTH_TRUSTED_PROXY_HOPS", ""))
     for blueprint in (auth.pages, billing.pages, research.pages):
         app.register_blueprint(blueprint)
 
