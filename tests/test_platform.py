@@ -906,6 +906,24 @@ class ProxyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 proxy.parse_hops(bad)
 
+    def test_temporary_proxy_check_logs_addresses_with_a_cap(self):
+        from flask import Flask
+        from northsignal import proxy
+
+        probe = Flask(__name__)
+        proxy.install(probe, "1")
+        client = probe.test_client()
+        with self.assertLogs(probe.logger, "WARNING") as logs:
+            for _ in range(proxy.CHECK_LOG_LIMIT + 5):
+                reply = client.get("/__proxy-check", headers={"X-Forwarded-For": "198.51.100.77, 203.0.113.9"},
+                                   environ_overrides={"REMOTE_ADDR": "10.0.0.1"})
+                self.assertEqual(reply.status_code, 204)
+                self.assertEqual(reply.get_data(), b"")
+        self.assertEqual(len(logs.records), proxy.CHECK_LOG_LIMIT)
+        line = logs.output[0]
+        for part in ("socket_addr=10.0.0.1", "remote_addr=203.0.113.9", "entries=2"):
+            self.assertIn(part, line)
+
 
 class MigrationTests(PlatformCase):
     start_revision = "0001_accounts"
