@@ -24,30 +24,5 @@ def install(app, value):
     hops = parse_hops(value)
     if hops:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=0, x_host=0, x_port=0, x_prefix=0)
-    install_check(app)
     return hops
 
-
-# TEMPORARY: evidence for choosing NORTH_TRUSTED_PROXY_HOPS. Remove once the setting is decided.
-CHECK_LOG_LIMIT = 20
-
-
-def install_check(app):
-    from flask import request
-
-    state = {"logged": 0}
-
-    @app.get("/__proxy-check")
-    def proxy_check():
-        if state["logged"] < CHECK_LOG_LIMIT:
-            state["logged"] += 1
-            original = request.environ.get("werkzeug.proxy_fix.orig", {})
-            forwarded = request.headers.get("X-Forwarded-For", "")
-            app.logger.warning(
-                "proxy-check socket_addr=%s remote_addr=%s x_forwarded_for=%r entries=%d",
-                original.get("REMOTE_ADDR", request.environ.get("REMOTE_ADDR")),
-                request.remote_addr,
-                forwarded[:300],
-                len([part for part in forwarded.split(",") if part.strip()]),
-            )
-        return "", 204, {"Cache-Control": "no-store"}

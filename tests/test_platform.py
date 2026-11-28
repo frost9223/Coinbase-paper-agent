@@ -899,30 +899,20 @@ class ProxyTests(unittest.TestCase):
     def test_two_hops_skip_one_trusted_proxy(self):
         self.assertEqual(self.peer("2", "198.51.100.77, 203.0.113.9, 192.0.2.4"), "203.0.113.9")
 
+    def test_three_hops_match_render_chain_and_ignore_spoofed_prefix(self):
+        # Shape observed on Render: client, Cloudflare edge, Render internal router.
+        chain = "203.0.113.9, 172.71.0.1, 10.0.0.2"
+        self.assertEqual(self.peer("3", chain), "203.0.113.9")
+        self.assertEqual(self.peer("3", "198.51.100.77, " + chain), "203.0.113.9")
+        # A shorter chain than expected keeps the socket address instead of trusting the client.
+        self.assertEqual(self.peer("3", "172.71.0.1, 10.0.0.2"), "10.0.0.1")
+
     def test_invalid_hop_counts_are_rejected(self):
         from northsignal import proxy
 
         for bad in ("-1", "4", "x", "1.5", "１"):
             with self.assertRaises(ValueError):
                 proxy.parse_hops(bad)
-
-    def test_temporary_proxy_check_logs_addresses_with_a_cap(self):
-        from flask import Flask
-        from northsignal import proxy
-
-        probe = Flask(__name__)
-        proxy.install(probe, "1")
-        client = probe.test_client()
-        with self.assertLogs(probe.logger, "WARNING") as logs:
-            for _ in range(proxy.CHECK_LOG_LIMIT + 5):
-                reply = client.get("/__proxy-check", headers={"X-Forwarded-For": "198.51.100.77, 203.0.113.9"},
-                                   environ_overrides={"REMOTE_ADDR": "10.0.0.1"})
-                self.assertEqual(reply.status_code, 204)
-                self.assertEqual(reply.get_data(), b"")
-        self.assertEqual(len(logs.records), proxy.CHECK_LOG_LIMIT)
-        line = logs.output[0]
-        for part in ("socket_addr=10.0.0.1", "remote_addr=203.0.113.9", "entries=2"):
-            self.assertIn(part, line)
 
 
 class MigrationTests(PlatformCase):

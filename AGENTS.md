@@ -9,7 +9,7 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
 - PR #3 (Phase 2C) merged and deployed at 30c6463.
 - PR #4 (Phase 2D, branch `north-signal-phase-2d`) merged into main at 38c5c6b.
 - PR #5 (`phase-2d-account-recovery`) merged into main at c2118b3.
-- PR #8 (`proxy-client-ip`) merged into main at 260dcec and deployed to the Render service `Coinbase-paper-agent`. It adds `NORTH_TRUSTED_PROXY_HOPS` (default 0, header ignored). The variable is not set on Render, so rate limits still key on the proxy's address until the hop count is confirmed and approved.
+- PR #8 (`proxy-client-ip`) merged into main at 260dcec and deployed to the Render service `Coinbase-paper-agent`. It adds `NORTH_TRUSTED_PROXY_HOPS` (default 0, header ignored). On 2026-11-28 a temporary check (PR #9, since removed) showed Render requests arrive as `client, Cloudflare edge, Render internal router` in X-Forwarded-For, with the app socket on 127.0.0.1. With owner approval, `NORTH_TRUSTED_PROXY_HOPS=3` was set on Render. Re-check if Render's routing changes.
 - Branch `north-signal-phase-2d` has no commits that are not already in main.
 - Hosted database migrations have not been applied. The one-time migration service on Render is suspended, and it reported "no credentials configured" on its last run.
 - Test results (verified from GitHub Actions step results on 2026-11-28; individual test counts and logs were not read):
