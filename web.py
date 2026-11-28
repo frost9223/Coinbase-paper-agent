@@ -516,7 +516,7 @@ def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
                                   account=account,
-                                  script=url_for("static", filename="paper.js", v="16"))
+                                  script=url_for("static", filename="paper.js", v="17"))
 
 
 @app.get("/signal/<product>")

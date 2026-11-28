@@ -1236,6 +1236,65 @@ class IdentityTests(PlatformCase):
         self.assertNotIn(b"/account/identity/unlink", self.c.get("/account").data)
 
 
+    # Slice 4: Apple "Hide My Email" addresses. Apple hands the provider a random relay address,
+    # so nothing about it can match an account's own email. These rules must hold with the
+    # provider's own claims ignored: only the confirmed, lowercased address and the subject count.
+
+    relay = "Hidden.Name_4f2@PrivateRelay.AppleID.com"
+
+    def use_apple_relay(self, address=None):
+        self.user["email"] = address or self.relay
+        self.user["app_metadata"] = {"provider": "apple", "providers": ["apple"]}
+
+    def test_apple_hidden_email_signs_up_as_its_own_account_and_sign_in_follows_the_subject(self):
+        self.use_apple_relay()
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        (account,) = self.account_rows()
+        self.assertEqual(account["email"], "hidden.name_4f2@privaterelay.appleid.com")
+        self.assertIsNotNone(account["verified_at"])
+        self.assertEqual(self.count_links(), 1)
+        self.logout_local()
+        self.assertEqual(self.password_login(self.c, email=account["email"]).status_code, 401)
+        # Apple can issue a different address for the same person; the subject is the identity.
+        self.use_apple_relay("someone.else@private.icloud.com")
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        (same,) = self.account_rows()
+        self.assertEqual(same["id"], account["id"])
+        self.assertEqual(same["email"], account["email"])
+
+    def test_apple_hidden_email_never_attaches_to_an_account_with_another_address(self):
+        original = self.local_verified()
+        before = self.account_rows()
+        self.use_apple_relay()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 403)
+        self.assertEqual(self.count_links(), 0)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+        self.assertEqual(self.account_rows(), before)
+        # The only way in with that address is a separate account; the first one is left alone.
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        rows = self.account_rows()
+        self.assertEqual(len(rows), 2)
+        self.assertIn(before[0], rows)
+        with self.db.connect() as conn:
+            linked = conn.scalar(sa.select(identity_links.c.account_id))
+        self.assertNotEqual(linked, before[0]["id"])
+        self.c = app.test_client()
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+
+    def test_a_second_apple_identity_cannot_take_over_a_hidden_email_account(self):
+        self.use_apple_relay()
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        self.logout_local()
+        before = self.account_rows()
+        self.subject = str(uuid.uuid4())
+        self.user["id"] = self.subject
+        self.assertEqual(self.exchange("sign-up").status_code, 409)
+        self.assertEqual(self.exchange("sign-in").status_code, 403)
+        self.assertEqual(self.account_rows(), before)
+        self.assertEqual(self.count_links(), 1)
+
+
 class ProxyTests(unittest.TestCase):
     def peer(self, hops, forwarded):
         from flask import Flask, request

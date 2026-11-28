@@ -1,4 +1,4 @@
-import { bridgeFailureMessage, endServerSession, keepBridgeFresh, takeSignOutMarker } from "./bridge-session.js?v=2";
+import { bridgeFailureMessage, endServerSession, keepBridgeFresh, takeSignOutMarker } from "./bridge-session.js?v=3";
 
 const TABLE = "paper_portfolios";
 

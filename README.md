@@ -85,7 +85,7 @@ The optional `north_signal` PostgreSQL schema uses separate runtime and migratio
 
 ## Staged Supabase identity bridge (Phase 2C)
 
-The optional bridge links an existing verified North Signal account to its verified Supabase identity through explicit password proof. It does not merge account records or automatically link by email. Both identity/Apple flags default off. See [Phase 2C identity design](docs/phase-2c-identity.md) for security boundaries, the unapplied additive migration, limited session behavior, Apple preparation and required acceptance gates. Do not enable it in hosted production until the remaining identity and database gates are met.
+The optional bridge links an existing verified North Signal account to its verified Supabase identity through explicit password proof. It does not merge account records or automatically link by email. Both identity/Apple flags default off. See [Phase 2C identity design](docs/phase-2c-identity.md) for security boundaries, the unapplied additive migration, limited session behavior, Apple preparation and required acceptance gates. Do not enable it in hosted production until the remaining identity and database gates are met. The Apple switch is built and off; [Phase 3D Apple Sign In](docs/phase-3d-apple.md) has the hidden-email rules and the owner setup runbook (Apple Developer membership, Supabase provider, mail-sender registration, six-monthly secret rotation).
 
 ## Subscription and AI integrations
 

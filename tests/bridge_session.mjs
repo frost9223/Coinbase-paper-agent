@@ -132,10 +132,12 @@ test('the default timers work in a browser, where timer functions need the windo
 test('failure messages say what to do for the refusals a person can fix', () => {
   assert.match(bridgeFailureMessage('sign-up', 409), /account already exists.*Link existing account/);
   assert.match(bridgeFailureMessage('sign-in', 403), /not linked.*create one from this sign-in/);
+  // A hidden Apple address can never equal the account's own email, so say that instead of "Could not continue".
+  assert.match(bridgeFailureMessage('link', 403), /password.*same email.*hidden Apple email/i);
   for (const action of ['link', 'sign-in', 'sign-up']) {
     assert.match(bridgeFailureMessage(action, 429), /Too many attempts/);
   }
-  for (const [action, status] of [['link', 403], ['link', 409], ['sign-up', 401], ['sign-in', 0], ['sign-in', 503]]) {
+  for (const [action, status] of [['link', 409], ['sign-up', 401], ['sign-in', 0], ['sign-in', 503]]) {
     assert.match(bridgeFailureMessage(action, status), /^Could not continue/);
   }
 });
