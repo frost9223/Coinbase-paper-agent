@@ -873,6 +873,40 @@ class IdentityTests(PlatformCase):
         self.assertEqual(self.exchange("sign-in").status_code, 403)
 
 
+class ProxyTests(unittest.TestCase):
+    def peer(self, hops, forwarded):
+        from flask import Flask, request
+        from northsignal import proxy
+
+        probe = Flask(__name__)
+
+        @probe.get("/")
+        def show():
+            return request.remote_addr or ""
+
+        proxy.install(probe, hops)
+        return probe.test_client().get(
+            "/", headers={"X-Forwarded-For": forwarded}, environ_overrides={"REMOTE_ADDR": "10.0.0.1"}
+        ).get_data(as_text=True)
+
+    def test_header_is_ignored_by_default(self):
+        for hops in ("", "0", None):
+            self.assertEqual(self.peer(hops, "203.0.113.9"), "10.0.0.1")
+
+    def test_one_hop_uses_last_entry_and_ignores_spoofed_first(self):
+        self.assertEqual(self.peer("1", "198.51.100.77, 203.0.113.9"), "203.0.113.9")
+
+    def test_two_hops_skip_one_trusted_proxy(self):
+        self.assertEqual(self.peer("2", "198.51.100.77, 203.0.113.9, 192.0.2.4"), "203.0.113.9")
+
+    def test_invalid_hop_counts_are_rejected(self):
+        from northsignal import proxy
+
+        for bad in ("-1", "4", "x", "1.5", "１"):
+            with self.assertRaises(ValueError):
+                proxy.parse_hops(bad)
+
+
 class MigrationTests(PlatformCase):
     start_revision = "0001_accounts"
 
