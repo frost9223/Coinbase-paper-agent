@@ -1,0 +1,118 @@
+"""One server-side access level for every endpoint, checked before the view runs.
+
+An endpoint missing from RULES is refused, so a new page is closed until someone
+gives it a level. Views keep their own checks too; this is the outer gate.
+Data-dependent limits inside a page (Coinbase data on /analytics) stay in the view.
+"""
+from flask import abort, g, redirect, render_template, request, url_for
+
+from .auth import is_premium
+
+ANYONE = "anyone"
+SIGNED_IN = "signed_in"
+VERIFIED = "verified"
+PREMIUM = "premium"
+WEBHOOK = "webhook"  # authenticated by the provider's signature in the view, never by session
+
+LEVELS = (ANYONE, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK)
+
+RULES = {
+    # Public pages, simulator and price feeds
+    "research.home": ANYONE,
+    "research.pricing": ANYONE,
+    "research.metrics": ANYONE,  # Coinbase data inside needs Premium (checked in the view)
+    "research.lab": ANYONE,  # same
+    "dashboard": ANYONE,
+    "backtest.index": ANYONE,
+    "market_signal": ANYONE,
+    "paper_quote": ANYONE,
+    "market.market_snapshot": ANYONE,
+    "health": ANYONE,
+    "static": ANYONE,
+    # Account entry points
+    "account.register": ANYONE,
+    "account.login": ANYONE,
+    "account.logout": ANYONE,  # harmless when signed out; a stale tab must still sign out
+    "account.forgot": ANYONE,
+    "account.reset": ANYONE,
+    "account.identity_sign_in": ANYONE,  # needs a verified provider token for a linked account
+    # Signed in
+    "account.overview": SIGNED_IN,
+    "account.resend": SIGNED_IN,
+    "account.verify": SIGNED_IN,
+    "account.identity_link": SIGNED_IN,
+    "billing.portal": SIGNED_IN,
+    # Verified email
+    "billing.checkout": VERIFIED,
+    # Premium
+    "research.explain": PREMIUM,
+    # Provider callbacks
+    "billing.webhook": WEBHOOK,
+}
+
+# Endpoints that never read the session cookie.
+SESSIONLESS = {"billing.webhook", "static", "health"}
+
+
+def offline_answer(endpoint):
+    """A switched-off feature answers the same way whether or not anyone is signed in."""
+    from . import billing, identity  # late import: both modules import auth, as this one does
+
+    if endpoint in ("billing.checkout", "billing.portal") and not billing.ready():
+        return 503, "Sandbox billing is offline."
+    if endpoint == "account.identity_link" and not identity.configured():
+        return 404, None
+    return None
+
+
+def level_for(endpoint, rules=None):
+    return (RULES if rules is None else rules).get(endpoint)
+
+
+def to_sign_in(endpoint):
+    # Keep each endpoint's existing signed-out answer: API-style posts refuse, pages redirect.
+    if endpoint in ("billing.checkout", "billing.portal"):
+        abort(401)
+    if endpoint == "account.identity_link":
+        abort(403, description="Sign in again or try later.")
+    return redirect(url_for("account.login"), 302 if request.method in ("GET", "HEAD") else 303)
+
+
+def install(app, rules=None):
+    table = RULES if rules is None else rules
+    unknown = {level for level in table.values() if level not in LEVELS}
+    if unknown:
+        raise ValueError(f"Unknown access levels: {sorted(unknown)}")
+
+    @app.before_request
+    def enforce_access():
+        endpoint = request.endpoint
+        if endpoint is None:
+            return None  # no route matched: let Flask answer 404 or 405
+        level = table.get(endpoint)
+        if level is None:
+            abort(403)  # closed by default: no access level declared
+        if level in (ANYONE, WEBHOOK):
+            return None
+        offline = offline_answer(endpoint)
+        if offline:
+            abort(offline[0], description=offline[1])
+        account = g.get("account")
+        if level == PREMIUM and not is_premium():
+            return premium_notice()
+        if not account:
+            return to_sign_in(endpoint)
+        if level == VERIFIED and not account["verified_at"]:
+            return render_template(
+                "account.html", message="Verify your email before starting test checkout."
+            ), 403
+        return None
+
+
+def premium_notice():
+    # Same answer the research views give, signed in or not.
+    return render_template(
+        "notice.html",
+        title="Premium research",
+        message="Open pricing to review Premium access, or explore the sample workspace.",
+    ), 403

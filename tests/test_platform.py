@@ -872,6 +872,20 @@ class IdentityTests(PlatformCase):
         self.assertEqual(self.c.get("/account").status_code, 302)
         self.assertEqual(self.exchange("sign-in").status_code, 403)
 
+    def test_bridge_session_passes_signed_in_gate_but_not_premium_or_writes(self):
+        self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        self.assertEqual(self.c.get("/account").status_code, 200)
+        self.assertEqual(self.c.get("/paper").status_code, 200)
+        self.assertEqual(self.c.post("/analytics/explain").status_code, 403)
+        with self.c.session_transaction() as session:
+            session["bridge_until"] = int(time.time()) - 1
+        self.assertEqual(self.c.get("/paper").status_code, 200)
+        with self.c.session_transaction() as session:
+            self.assertNotIn("account_id", session)
+
 
 class ProxyTests(unittest.TestCase):
     def peer(self, hops, forwarded):
@@ -913,6 +927,90 @@ class ProxyTests(unittest.TestCase):
         for bad in ("-1", "4", "x", "1.5", "１"):
             with self.assertRaises(ValueError):
                 proxy.parse_hops(bad)
+
+
+class AccessTests(PlatformCase):
+    """Every endpoint has one declared level, and each level holds for each kind of visitor."""
+
+    PUBLIC_PAGES = ("/", "/pricing", "/paper", "/health", "/analytics", "/strategy-lab", "/login")
+
+    def test_every_endpoint_declares_exactly_one_known_level(self):
+        from northsignal import access
+
+        self.assertEqual(set(app.view_functions), set(access.RULES))
+        self.assertTrue(set(access.RULES.values()) <= set(access.LEVELS))
+
+    def test_undeclared_endpoint_is_refused_and_bad_levels_rejected(self):
+        from flask import Flask
+        from northsignal import access
+
+        probe = Flask(__name__)
+        probe.add_url_rule("/declared", "declared", lambda: "ok")
+        probe.add_url_rule("/new-page", "new_page", lambda: "secret")
+        access.install(probe, {"declared": access.ANYONE})
+        client = probe.test_client()
+        self.assertEqual(client.get("/declared").status_code, 200)
+        refused = client.get("/new-page")
+        self.assertEqual(refused.status_code, 403)
+        self.assertNotIn(b"secret", refused.data)
+        self.assertEqual(client.get("/no-such-route").status_code, 404)
+        with self.assertRaises(ValueError):
+            access.install(Flask(__name__), {"declared": "admins"})
+
+    def expect(self, premium_status, checkout_status, account_status=200):
+        for path in self.PUBLIC_PAGES:
+            with self.subTest(path=path):
+                self.assertEqual(self.c.get(path).status_code, 200)
+        self.assertEqual(self.c.get("/no-such-page").status_code, 404)
+        self.assertEqual(self.c.get("/account").status_code, account_status)
+        # Premium gate; with no CSRF token a permitted request then stops at the view's own check.
+        self.assertEqual(self.c.post("/analytics/explain").status_code, premium_status)
+        self.sandbox()
+        self.assertEqual(self.c.post("/billing/checkout").status_code, checkout_status)
+
+    def expire(self):
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(preview_until=1, premium_until=0))
+
+    def test_signed_out_visitor(self):
+        self.expect(premium_status=403, checkout_status=401, account_status=302)
+        self.assertTrue(self.c.get("/account").headers["Location"].endswith("/login"))
+        resend = self.c.post("/account/email/resend")
+        self.assertEqual(resend.status_code, 303)
+        self.assertTrue(resend.headers["Location"].endswith("/login"))
+
+    def test_signed_in_unverified(self):
+        self.register()
+        self.expect(premium_status=403, checkout_status=403)
+
+    def test_signed_in_verified(self):
+        self.register()
+        self.verify_email()
+        self.expect(premium_status=403, checkout_status=400)
+
+    def test_premium_preview(self):
+        self.preview()
+        self.expect(premium_status=400, checkout_status=403)
+
+    def test_expired_premium(self):
+        self.preview()
+        self.expire()
+        self.expect(premium_status=403, checkout_status=403)
+
+    def test_feature_switches_answer_before_sign_in(self):
+        # Switched-off features answer the same signed in or not, and hide nothing new.
+        for path in ("/billing/checkout", "/billing/portal"):
+            self.assertEqual(self.c.post(path).status_code, 503)
+        self.assertEqual(self.c.post("/account/identity/link").status_code, 404)
+
+    def test_session_is_recognized_on_simulator_and_feed_pages(self):
+        account = self.register()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().where(accounts.c.id == account["id"]).values(session_version=1))
+        # A revoked session is now cleared on the simulator too, not only on account pages.
+        self.assertEqual(self.c.get("/paper").status_code, 200)
+        with self.c.session_transaction() as session:
+            self.assertNotIn("account_id", session)
 
 
 class MigrationTests(PlatformCase):
