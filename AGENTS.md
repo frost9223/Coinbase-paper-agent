@@ -11,7 +11,10 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
 - PR #5 (`phase-2d-account-recovery`) merged into main at c2118b3. This is the commit the Render service `Coinbase-paper-agent` is currently running.
 - No pull requests are open. Branch `north-signal-phase-2d` has no commits that are not already in main.
 - Hosted database migrations have not been applied. The one-time migration service on Render is suspended, and it reported "no credentials configured" on its last run.
-- Phase 2D acceptance tests were not re-run on 2026-11-28. Treat their results as unverified until re-run.
+- Test results (verified from GitHub Actions step results on 2026-11-28; individual test counts and logs were not read):
+  - `Platform checks` (workflow_dispatch) on main at 87f7b22: paper engine, SQLite, PostgreSQL, loopback SMTP and browser stages all succeeded. Its `recovery` job was skipped because that job only runs on the two Phase 2D branches.
+  - `Backup and Recovery Checks` on `phase-2d-account-recovery` at 00c3bfa (the last commit merged in PR #5): disposable PostgreSQL 17 image build and synthetic encrypted dump and independent restore succeeded. This was not run on main itself.
+  - Both workflows run only by manual dispatch. Re-run them after any change; nothing runs automatically on push or merge.
 
 ## Current milestone
 TO BE SET BY THE OWNER. Phase 2D implementation work is complete and merged. Do not assume the next phase. Wait for the owner to name the milestone and its branch.
