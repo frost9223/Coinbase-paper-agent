@@ -8,12 +8,14 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
 - PR #2 (Phase 2A) merged into main at 7efe839 after verified Platform checks.
 - PR #3 (Phase 2C) merged and deployed at 30c6463.
 - PR #4 (Phase 2D, branch `north-signal-phase-2d`) merged into main at 38c5c6b.
-- PR #5 (`phase-2d-account-recovery`) merged into main at c2118b3. This is the commit the Render service `Coinbase-paper-agent` is currently running.
-- No pull requests are open. Branch `north-signal-phase-2d` has no commits that are not already in main.
+- PR #5 (`phase-2d-account-recovery`) merged into main at c2118b3.
+- PR #8 (`proxy-client-ip`) merged into main at 260dcec and deployed to the Render service `Coinbase-paper-agent`. It adds `NORTH_TRUSTED_PROXY_HOPS` (default 0, header ignored). The variable is not set on Render, so rate limits still key on the proxy's address until the hop count is confirmed and approved.
+- Branch `north-signal-phase-2d` has no commits that are not already in main.
 - Hosted database migrations have not been applied. The one-time migration service on Render is suspended, and it reported "no credentials configured" on its last run.
 - Test results (verified from GitHub Actions step results on 2026-11-28; individual test counts and logs were not read):
   - `Platform checks` (workflow_dispatch) on main at 87f7b22: paper engine, SQLite, PostgreSQL, loopback SMTP and browser stages all succeeded. Its `recovery` job was skipped because that job only runs on the two Phase 2D branches.
   - `Backup and Recovery Checks` on `phase-2d-account-recovery` at 00c3bfa (the last commit merged in PR #5): disposable PostgreSQL 17 image build and synthetic encrypted dump and independent restore succeeded. This was not run on main itself.
+  - Local QA (`python tests/run_local_qa.py --postgres`) on main at 260dcec on 2026-11-28: paper engine 15/15, Flask/SQLite 55 run with 12 PostgreSQL-only skips, PostgreSQL 55/55 with no skips, loopback SMTP and browser stages passed. Run with PostgreSQL 16 on loopback and Playwright 1.63, not CI's containers.
   - Both workflows run only by manual dispatch. Re-run them after any change; nothing runs automatically on push or merge.
 
 ## Current milestone
