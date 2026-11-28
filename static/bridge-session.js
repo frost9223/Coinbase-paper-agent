@@ -68,3 +68,17 @@ export function takeSignOutMarker(doc) {
     if (found) doc.cookie = SIGNOUT_COOKIE + "=; Max-Age=0; Path=/; SameSite=Lax";
     return found;
 }
+
+const GENERIC = "Could not continue. Confirm both accounts are verified, use the matching email and password, or sign in again.";
+
+// What to tell the person when an identity step is refused. Status 0 means no answer came back.
+export function bridgeFailureMessage(action, status) {
+    if (status === 429) return "Too many attempts. Try again in a few minutes.";
+    if (action === "sign-up" && status === 409) {
+        return "An account already exists for this email. Sign in with its North Signal password, then choose Link existing account.";
+    }
+    if (action === "sign-in" && status === 403) {
+        return "This sign-in is not linked to a verified research account yet. Link your existing account, or create one from this sign-in.";
+    }
+    return GENERIC;
+}

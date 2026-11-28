@@ -172,6 +172,29 @@ def identity_sign_in():
     return "", 204
 
 
+@pages.post("/account/identity/sign-up")
+def identity_sign_up():
+    subject, email, expiry = identity_request()
+    if not reserve(identity_scope("signup:", email), 5, 900):
+        abort(429, description="Too many attempts. Try again later.")
+    identity.sign_up(subject, email, expiry)
+    return "", 204
+
+
+@pages.post("/account/identity/unlink")
+def identity_unlink():
+    if not identity.configured():
+        abort(404)
+    require_csrf()
+    try:
+        if not reserve(identity_scope("unlink:", g.account["id"]), 5, 900):
+            abort(429, description="Too many attempts. Try again in 15 minutes.")
+        identity.unlink_account(request.form.get("password", ""))
+    except HTTPException as error:
+        return render_template("account.html", message=error.description), error.code
+    return redirect(url_for("account.overview", unlinked=1), 303)
+
+
 @pages.post("/account/identity/refresh")
 def identity_refresh():
     if not identity.configured():
@@ -195,7 +218,8 @@ def identity_refresh():
 def overview():
     if not g.account:
         return redirect(url_for("account.login"))
-    return render_template("account.html")
+    message = "Linked sign-in removed." if request.args.get("unlinked") == "1" else None
+    return render_template("account.html", message=message)
 
 
 def mail_available():

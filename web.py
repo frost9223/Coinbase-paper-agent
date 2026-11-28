@@ -136,6 +136,8 @@ PAGE = """
       <input id="bridge-password" type="password" autocomplete="current-password" maxlength="128">
       <button id="bridge-link" type="button">Link existing account</button>
       <button id="bridge-login" type="button">Open linked research account</button>
+      <p>No North Signal account yet? Create one from this sign-in. It needs no password, and you can set one later by email.</p>
+      <button id="bridge-signup" type="button" class="secondary">Create my research account</button>
       <p role="status" id="bridge-status"></p>
     </div>
     {% endif %}
@@ -514,7 +516,7 @@ def dashboard():
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
                                   account=account,
-                                  script=url_for("static", filename="paper.js", v="15"))
+                                  script=url_for("static", filename="paper.js", v="16"))
 
 
 @app.get("/signal/<product>")

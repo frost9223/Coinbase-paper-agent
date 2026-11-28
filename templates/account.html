@@ -13,6 +13,14 @@
 <form method="post" action="{{ url_for('account.resend') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Send verification code</button></form>
 {% else %}<p>Email verification is offline.</p>{% endif %}
 <dl class="account-info"><dt>Current access</dt><dd>{{ "Premium" if premium else "Free" }}</dd></dl>
+{% if identity_enabled and not session.get('bridge_until') and identity_linked() %}
+<h2>Linked sign-in</h2><p>Your paper-portfolio sign-in is linked to this account. Remove the link if you lost access to that sign-in or want to link a different one. Linked sessions end immediately.</p>
+<form method="post" action="{{ url_for('account.identity_unlink') }}" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf() }}">
+  <label>North Signal password<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+  <button class="secondary">Remove linked sign-in</button>
+</form>
+{% endif %}
 <div class="actions"><a class="button" href="{{ url_for('research.metrics',source='coinbase' if premium else 'sample') }}">Open analytics</a><a class="text-link" href="{{ url_for('research.pricing') }}">View plans</a></div>
 {% if billing_enabled and g.account.stripe_customer %}<form method="post" action="{{ url_for('billing.portal') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Manage test subscription</button></form>{% endif %}
 <form method="post" action="{{ url_for('account.logout') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="secondary">Sign out</button></form></section>{% endblock %}

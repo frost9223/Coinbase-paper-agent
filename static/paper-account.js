@@ -1,4 +1,4 @@
-import { endServerSession, keepBridgeFresh, takeSignOutMarker } from "./bridge-session.js?v=1";
+import { bridgeFailureMessage, endServerSession, keepBridgeFresh, takeSignOutMarker } from "./bridge-session.js?v=2";
 
 const TABLE = "paper_portfolios";
 
@@ -101,8 +101,10 @@ export async function setupPaperAccount(products) {
             const result = bridge.querySelector("#bridge-status");
             const link = bridge.querySelector("#bridge-link");
             const login = bridge.querySelector("#bridge-login");
+            const signup = bridge.querySelector("#bridge-signup");
             async function exchange(action) {
-                link.disabled = login.disabled = true;
+                link.disabled = login.disabled = signup.disabled = true;
+                let status = 0;
                 const body = new URLSearchParams({ csrf: bridge.dataset.csrf });
                 if (action === "link") body.set("password", password.value);
                 password.value = "";
@@ -114,17 +116,19 @@ export async function setupPaperAccount(products) {
                         headers: { Authorization: "Bearer " + data.session.access_token },
                         body, redirect: "error", cache: "no-store",
                     });
-                    if (response.status !== 204) throw new Error();
-                    if (action === "sign-in") location.assign("/account");
-                    else result.textContent = "Identity linked. You can now open your research account.";
+                    status = response.status;
+                    if (status !== 204) throw new Error();
+                    if (action === "link") result.textContent = "Identity linked. You can now open your research account.";
+                    else location.assign("/account");
                 } catch {
-                    result.textContent = "Could not continue. Confirm both accounts are verified, use the matching email and password, or sign in again.";
+                    result.textContent = bridgeFailureMessage(action, status);
                 } finally {
-                    link.disabled = login.disabled = false;
+                    link.disabled = login.disabled = signup.disabled = false;
                 }
             }
             link.addEventListener("click", () => exchange("link"));
             login.addEventListener("click", () => exchange("sign-in"));
+            signup.addEventListener("click", () => exchange("sign-up"));
             if (bridge.dataset.active === "1") {
                 // Re-check with Supabase every two minutes while this page is open and visible.
                 const keeper = keepBridgeFresh({

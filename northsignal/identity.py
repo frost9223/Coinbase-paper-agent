@@ -2,13 +2,14 @@
 import base64
 import json
 import re
+import secrets
 import time
 import uuid
 
 import requests
 import sqlalchemy as sa
 from flask import abort, current_app, g, request, session
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from .db import accounts, engine, identity_links
 
@@ -105,6 +106,96 @@ def link_account(subject, email, password):
             ))
     except sa.exc.IntegrityError:
         abort(409, description="This identity is already linked or changed concurrently.")
+
+
+def unusable_hash():
+    """A password hash for a secret nobody ever sees, so password sign-in cannot succeed."""
+    return generate_password_hash(secrets.token_urlsafe(48))
+
+
+def sign_up(subject, email, expiry):
+    """Create, or reclaim, the account for a verified provider email, link it and sign in.
+
+    The provider has confirmed the mailbox, so the new account starts verified. An existing
+    account on that email is only taken over when it is unverified, unlinked and has no
+    payment trail: whoever registered it first never proved the mailbox, and must not keep
+    a password into it. Anything else is left exactly as it is.
+    """
+    if g.account:
+        abort(409, description="Sign out of North Signal first.")
+    with engine().connect() as conn:
+        already = conn.scalar(sa.select(identity_links.c.account_id).where(
+            identity_links.c.issuer == issuer(), identity_links.c.subject == subject,
+        ))
+    if already:
+        return sign_in(subject, expiry)
+    try:
+        with engine().begin() as conn:
+            account = conn.execute(sa.select(accounts).where(
+                accounts.c.email == email
+            ).with_for_update()).mappings().first()
+            if account is None:
+                account_id = uuid.uuid4().hex
+                conn.execute(accounts.insert().values(
+                    id=account_id, email=email, password_hash=unusable_hash(),
+                    verified_at=int(time.time()),
+                ))
+            else:
+                account_id = account["id"]
+                linked = conn.scalar(sa.select(identity_links.c.account_id).where(
+                    identity_links.c.account_id == account_id
+                ))
+                if (account["verified_at"] or linked or account["stripe_customer"]
+                        or account["checkout_session"] or account["premium_until"]):
+                    abort(409, description="An account already exists for this email. "
+                          "Sign in with its password, then link your identity.")
+                # The new session version ends the first registrant's sessions and any
+                # emailed code they requested.
+                conn.execute(accounts.update().where(
+                    accounts.c.id == account_id,
+                    accounts.c.session_version == account["session_version"],
+                ).values(
+                    password_hash=unusable_hash(), verified_at=int(time.time()),
+                    session_version=accounts.c.session_version + 1,
+                ))
+            conn.execute(identity_links.insert().values(
+                account_id=account_id, issuer=issuer(), subject=subject,
+            ))
+    except sa.exc.IntegrityError:
+        abort(409, description="This identity is already linked or changed concurrently.")
+    sign_in(subject, expiry)
+
+
+def unlink_account(password):
+    """Remove the provider link after a fresh password check.
+
+    Every request from a linked session checks the link row, so those sessions end at once.
+    """
+    if not g.account or "bridge_until" in session:
+        abort(403, description="Sign in with your North Signal password first.")
+    if not 1 <= len(password) <= 128:
+        abort(403, description="Account verification failed.")
+    with engine().begin() as conn:
+        account = conn.execute(sa.select(accounts).where(
+            accounts.c.id == g.account["id"],
+            accounts.c.session_version == session.get("session_version", 0),
+        ).with_for_update()).mappings().first()
+        if not account or not check_password_hash(account["password_hash"], password):
+            abort(403, description="Account verification failed.")
+        removed = conn.execute(
+            identity_links.delete().where(identity_links.c.account_id == account["id"])
+        ).rowcount
+        if not removed:
+            abort(409, description="This account has no linked sign-in.")
+
+
+def is_linked():
+    if not g.get("account"):
+        return False
+    with engine().connect() as conn:
+        return conn.scalar(sa.select(identity_links.c.account_id).where(
+            identity_links.c.account_id == g.account["id"]
+        )) is not None
 
 
 def sign_in(subject, expiry):
