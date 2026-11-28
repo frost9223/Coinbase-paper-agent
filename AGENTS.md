@@ -1,17 +1,38 @@
 # NORTH SIGNAL AI ANALYTICS
 
 ## Scope
-Continue the existing Flask paper-trading and analytics platform. Phase 1 PR #1 was merged into main at 3e9d45e and the main-branch Platform checks run reported success. Phase 2A PR #2 was merged into main at 7efe839 after verified Platform checks. Phase 2C PR #3 was merged and deployed at 30c6463. Phase 2D work is restricted to `north-signal-phase-2d` and its draft PR; keep main unchanged. Do not rebuild the application.
+Continue the existing Flask paper-trading and analytics platform. Do not rebuild the application.
 
-## Current milestone: Phase 2D
-Install dependencies in an isolated environment using `requirements-render.txt`; install Playwright and aiosmtpd==1.4.6, and provision compatible Chromium and Node.js. Use a disposable local PostgreSQL instance matching `.github/workflows/platform-tests.yml` for database acceptance. Run `python tests/run_local_qa.py --postgres` only after verifying that the fixture is disposable and loopback-only. Without PostgreSQL, run `python tests/run_local_qa.py` and report the omitted stage. Dependency installation and compute must stay within authorized included usage; stop before charges. Use the existing runner's sanitized environment, synthetic market data, mocked external providers and temporary databases. Do not inherit provider secrets. Record exact test outcomes, skips and errors; never treat a skip as a pass. Fix regressions without removing features or weakening tests. Review private database isolation and migration safety, add disposable database tests, and commit only to north-signal-phase-2d. Keep identity and Apple flags off by default. Do not apply hosted migrations. Keep its PR draft; report unexecuted tests explicitly.
+## Status (verified against GitHub and Render on 2026-11-28)
+- PR #1 (Phase 1) merged into main at 3e9d45e; main-branch Platform checks reported success.
+- PR #2 (Phase 2A) merged into main at 7efe839 after verified Platform checks.
+- PR #3 (Phase 2C) merged and deployed at 30c6463.
+- PR #4 (Phase 2D, branch `north-signal-phase-2d`) merged into main at 38c5c6b.
+- PR #5 (`phase-2d-account-recovery`) merged into main at c2118b3. This is the commit the Render service `Coinbase-paper-agent` is currently running.
+- No pull requests are open. Branch `north-signal-phase-2d` has no commits that are not already in main.
+- Hosted database migrations have not been applied. The one-time migration service on Render is suspended, and it reported "no credentials configured" on its last run.
+- Phase 2D acceptance tests were not re-run on 2026-11-28. Treat their results as unverified until re-run.
+
+## Current milestone
+TO BE SET BY THE OWNER. Phase 2D implementation work is complete and merged. Do not assume the next phase. Wait for the owner to name the milestone and its branch.
+
+## Working rules (unchanged)
+- Install dependencies in an isolated environment using `requirements-render.txt`; Playwright, aiosmtpd==1.4.6, compatible Chromium and Node.js are needed for the full QA runner.
+- Use a disposable local PostgreSQL instance matching `.github/workflows/platform-tests.yml` for database acceptance. Run `python tests/run_local_qa.py --postgres` only after verifying that the fixture is disposable and loopback-only. Without PostgreSQL, run `python tests/run_local_qa.py` and report the omitted stage.
+- Dependency installation and compute must stay within authorized included usage; stop before charges.
+- Use the existing runner's sanitized environment, synthetic market data, mocked external providers and temporary databases. Do not inherit provider secrets.
+- Record exact test outcomes, skips and errors; never treat a skip as a pass.
+- Fix regressions without removing features or weakening tests.
+- Keep identity and Apple flags off by default.
+- Do not apply hosted migrations.
+- Work on a named feature branch, never directly on main. Open pull requests as drafts.
 
 ## Launch roadmap
-1. Branch integration and baseline regression testing (Phase 2C passed; rerun on Phase 2D before acceptance).
+1. Branch integration and baseline regression testing.
 2. Unified Supabase identity, Apple Sign In, server-side route protection and subscription entitlements.
 3. Product validation: exports, risk controls, backtests, portfolio synchronization and AI analytics.
 4. Commercial readiness: payment acceptance, market-data licensing, legal disclosures and onboarding.
 5. Controlled private beta.
 6. Approved production launch with monitoring and rollback.
 
-Do not advance beyond the authorized Phase 2D scope without verified acceptance evidence and appropriate authorization. No merge into main, deployment, spending, external provider credentials, real-money trading or external account changes. Do not store secrets in repository files, logs or reports. Escalate blockers and distinguish verified results from assumptions.
+Do not advance beyond the authorized scope without verified acceptance evidence and appropriate authorization. No merge into main, deployment, spending, external provider credentials, real-money trading or external account changes without explicit owner approval. Do not store secrets in repository files, logs or reports. Escalate blockers and distinguish verified results from assumptions.
