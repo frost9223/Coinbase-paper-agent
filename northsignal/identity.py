@@ -14,6 +14,8 @@ from .db import accounts, engine, identity_links
 
 PROJECT = re.compile(r"https://[a-z0-9]{20}\.supabase\.co")
 SESSION_SECONDS = 300
+# A bridge session can be refreshed, but never past this age. Then the user signs in again.
+MAX_SESSION_SECONDS = 8 * 3600
 
 
 def configured():
@@ -123,6 +125,32 @@ def sign_in(subject, expiry):
     session["session_version"] = account["session_version"]
     session["bridge_subject"] = subject
     session["bridge_issuer"] = issuer()
+    session["bridge_until"] = until
+    session["bridge_started"] = int(time.time())
+
+
+def refresh(subject, expiry):
+    """Extend a live bridge session after the provider re-accepted a fresh token.
+
+    The caller has verified the token with the Auth server, so a revoked provider session
+    never reaches here. Only the same subject and issuer may extend, and never past
+    MAX_SESSION_SECONDS after the original sign-in.
+    """
+    now = int(time.time())
+    started = session.get("bridge_started")
+    if (
+        "bridge_until" not in session
+        or session.get("bridge_subject") != subject
+        or session.get("bridge_issuer") != issuer()
+    ):
+        abort(403, description="Open your research account from the paper page first.")
+    if not isinstance(started, int) or now - started >= MAX_SESSION_SECONDS:
+        session.clear()
+        abort(401, description="Sign in again to continue.")
+    until = min(expiry, now + SESSION_SECONDS, started + MAX_SESSION_SECONDS)
+    if until <= now:
+        session.clear()
+        abort(401, description="Sign in again to continue.")
     session["bridge_until"] = until
 
 

@@ -108,3 +108,4 @@ test('cloud save retries revision conflict without overwriting other pair', asyn
   assert.equal(row.portfolios['ETH-USD'], initial);
   assert.equal(row.portfolios['BTC-USD'], position);
 });
+import './bridge_session.mjs';

@@ -17,6 +17,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import account_mail, identity
@@ -125,11 +126,25 @@ def login():
     return authenticate("login")
 
 
+SIGNOUT_COOKIE = "north_signed_out"
+
+
 @pages.post("/logout")
 def logout():
     require_csrf()
+    ended_bridge = "bridge_until" in session and identity.configured()
     session.clear()
-    return redirect(url_for("research.home"), 303)
+    if not ended_bridge:
+        return redirect(url_for("research.home"), 303)
+    # A session that began with the Supabase sign-in ends both ways. The browser holds the
+    # Supabase session, so leave a short-lived marker and go where the browser code can end it.
+    # The marker holds no secret, and only this POST (with its CSRF token) can set it.
+    response = redirect(url_for("dashboard"), 303)
+    response.set_cookie(
+        SIGNOUT_COOKIE, "1", max_age=120, path="/", httponly=False, samesite="Lax",
+        secure=current_app.config["SESSION_COOKIE_SECURE"],
+    )
+    return response
 
 
 def identity_request():
@@ -154,6 +169,25 @@ def identity_link():
 def identity_sign_in():
     subject, _, expiry = identity_request()
     identity.sign_in(subject, expiry)
+    return "", 204
+
+
+@pages.post("/account/identity/refresh")
+def identity_refresh():
+    if not identity.configured():
+        abort(404)
+    require_csrf()
+    if "bridge_until" not in session:
+        abort(403, description="Open your research account from the paper page first.")
+    if not reserve(identity_scope("refresh:", g.account["id"]), 30, 900):
+        abort(429, description="Too many refreshes. Try again later.")
+    try:
+        subject, _, expiry = identity.verified_user(identity.bearer())
+    except HTTPException as error:
+        if error.code == 401:  # the provider no longer accepts this sign-in
+            session.clear()
+        raise
+    identity.refresh(subject, expiry)
     return "", 204
 
 

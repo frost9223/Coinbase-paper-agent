@@ -20,8 +20,8 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
 
 ## Current milestone
 Roadmap step 2 (identity, route protection, entitlements), approved by the owner on 2026-11-28 in four slices, each a draft PR with all identity flags off:
-1. Route protection and entitlements, branch `phase-3a-route-protection` (current). One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
-2. One session for both sign-in methods: refresh, strict revocation, unified sign-out.
+1. Route protection and entitlements: merged (PR #11, f156b19) and live. One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
+2. One session for both sign-in methods (current), branch `phase-3b-unified-session`: refresh every two minutes while the paper page is visible, an eight-hour absolute cap, strict revocation at refresh, unified sign-out. See `docs/phase-3b-session.md`.
 3. Sign-up through Supabase, unlinking and account recovery.
 4. Apple Sign In. Needs a paid Apple Developer membership: stop for owner approval of the cost first.
 Do not start a later slice until the owner approves it. Hosted migrations stay a separate owner decision.
