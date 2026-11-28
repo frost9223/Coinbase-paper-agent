@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash
 
 from backtest import simulate
 from northsignal import account_mail, analytics
+from northsignal.identity import MAX_SESSION_SECONDS, SESSION_SECONDS
 from northsignal.db import account_mail as jobs
 from northsignal.db import accounts, events, identity_links, migrate, reserve
 from web import app
@@ -885,6 +886,126 @@ class IdentityTests(PlatformCase):
         self.assertEqual(self.c.get("/paper").status_code, 200)
         with self.c.session_transaction() as session:
             self.assertNotIn("account_id", session)
+
+
+    def bridge_session(self):
+        self.local_verified()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+
+    def set_bridge(self, **values):
+        with self.c.session_transaction() as session:
+            session.update(values)
+
+    def bridge(self):
+        with self.c.session_transaction() as session:
+            return dict(session)
+
+    def test_refresh_extends_a_live_session_but_never_past_the_token(self):
+        self.bridge_session()
+        self.assertIn("bridge_started", self.bridge())
+        self.set_bridge(bridge_until=int(time.time()) + 5)
+        self.assertEqual(self.exchange("refresh", self.token(exp=int(time.time()) + 4000)).status_code, 204)
+        until = self.bridge()["bridge_until"]
+        self.assertGreater(until, time.time() + SESSION_SECONDS - 10)
+        self.assertLessEqual(until, time.time() + SESSION_SECONDS)
+        self.assertEqual(self.exchange("refresh", self.token(exp=int(time.time()) + 40)).status_code, 204)
+        self.assertLessEqual(self.bridge()["bridge_until"], time.time() + 40)
+
+    def test_refresh_stops_at_the_absolute_session_age(self):
+        self.bridge_session()
+        self.set_bridge(bridge_started=int(time.time()) - MAX_SESSION_SECONDS + 60)
+        self.assertEqual(self.exchange("refresh").status_code, 204)
+        self.assertLessEqual(self.bridge()["bridge_until"], time.time() + 61)
+        self.set_bridge(bridge_started=int(time.time()) - MAX_SESSION_SECONDS - 1)
+        self.assertEqual(self.exchange("refresh").status_code, 401)
+        self.assertNotIn("account_id", self.bridge())
+
+    def test_a_session_without_a_start_time_cannot_be_refreshed(self):
+        self.bridge_session()
+        with self.c.session_transaction() as session:
+            del session["bridge_started"]
+        self.assertEqual(self.exchange("refresh").status_code, 401)
+        self.assertNotIn("account_id", self.bridge())
+
+    def test_provider_revocation_ends_the_session_and_an_outage_never_extends_it(self):
+        self.bridge_session()
+        near = int(time.time()) + 20
+        self.set_bridge(bridge_until=near)
+        self.get.return_value.status_code = 503
+        self.assertEqual(self.exchange("refresh").status_code, 503)
+        self.assertEqual(self.bridge()["bridge_until"], near)
+        self.assertIn("account_id", self.bridge())
+        self.get.return_value.status_code = 401
+        self.assertEqual(self.exchange("refresh").status_code, 401)
+        self.assertNotIn("account_id", self.bridge())
+        self.assertNotIn("bridge_until", self.bridge())
+        self.assertEqual(self.c.get("/account").status_code, 302)
+
+    def test_refresh_needs_a_matching_live_bridge_session(self):
+        self.assertEqual(self.exchange("refresh").status_code, 303)  # signed out: sign in first
+        self.get.assert_not_called()
+        self.local_verified()  # a password session is not a bridge session
+        self.assertEqual(self.exchange("refresh").status_code, 403)
+        self.get.assert_not_called()
+        self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+        self.logout_local()
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        other = str(uuid.uuid4())
+        self.user["id"] = other
+        self.assertEqual(self.exchange("refresh", self.token(sub=other)).status_code, 403)
+        until = self.bridge()["bridge_until"]
+        self.user["id"] = self.subject
+        self.assertEqual(self.exchange("refresh", csrf=False).status_code, 400)
+        self.assertEqual(self.bridge()["bridge_until"], until)
+
+    def test_refresh_fails_when_off_expired_or_unlinked(self):
+        self.bridge_session()
+        app.config["IDENTITY_BRIDGE"] = False
+        self.assertEqual(self.exchange("refresh").status_code, 404)
+        app.config["IDENTITY_BRIDGE"] = True
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        self.set_bridge(bridge_until=int(time.time()) - 1)
+        self.assertEqual(self.exchange("refresh").status_code, 303)
+        self.assertEqual(self.exchange("sign-in").status_code, 204)
+        with self.db.begin() as conn:
+            conn.execute(identity_links.delete())
+        self.assertEqual(self.exchange("refresh").status_code, 303)
+        self.assertNotIn("account_id", self.bridge())
+
+    def test_logout_of_a_bridge_session_hands_off_to_the_browser(self):
+        self.bridge_session()
+        res = self.c.post("/logout", data={"csrf": self.csrf("/account")})
+        self.assertEqual(res.status_code, 303)
+        self.assertTrue(res.headers["Location"].endswith("/paper"))
+        marker = [h for h in res.headers.getlist("Set-Cookie") if h.startswith("north_signed_out=1")]
+        self.assertEqual(len(marker), 1)
+        for part in ("Max-Age=120", "SameSite=Lax", "Path=/"):
+            self.assertIn(part, marker[0])
+        self.assertNotIn("HttpOnly", marker[0])  # the page script must read it
+        self.assertNotIn("account_id", self.bridge())
+
+    def test_logout_of_a_password_session_sets_no_marker(self):
+        self.local_verified()
+        res = self.c.post("/logout", data={"csrf": self.csrf("/account")})
+        self.assertEqual(res.status_code, 303)
+        self.assertNotIn("/paper", res.headers["Location"])
+        self.assertFalse([h for h in res.headers.getlist("Set-Cookie") if "north_signed_out" in h])
+
+    def test_paper_page_marks_only_a_live_bridge_session(self):
+        with patch.dict(os.environ, SUPABASE_URL=self.origin, SUPABASE_PUBLISHABLE_KEY="sb_publishable_fixture"):
+            page = self.c.get("/paper").data
+            self.assertIn(b'id="paper-identity-bridge"', page)
+            self.assertNotIn(b'data-active="1"', page)
+            self.local_verified()
+            self.assertNotIn(b'data-active="1"', self.c.get("/paper").data)
+            self.assertEqual(self.exchange("link", password=self.password).status_code, 204)
+            self.logout_local()
+            self.assertEqual(self.exchange("sign-in").status_code, 204)
+            self.assertIn(b'data-active="1"', self.c.get("/paper").data)
+            self.set_bridge(bridge_until=int(time.time()) - 1)
+            self.assertNotIn(b'data-active="1"', self.c.get("/paper").data)
 
 
 class ProxyTests(unittest.TestCase):

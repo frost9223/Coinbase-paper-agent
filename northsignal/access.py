@@ -41,6 +41,7 @@ RULES = {
     "account.resend": SIGNED_IN,
     "account.verify": SIGNED_IN,
     "account.identity_link": SIGNED_IN,
+    "account.identity_refresh": SIGNED_IN,  # also needs a live bridge session and a fresh provider token
     "billing.portal": SIGNED_IN,
     # Verified email
     "billing.checkout": VERIFIED,
@@ -60,7 +61,7 @@ def offline_answer(endpoint):
 
     if endpoint in ("billing.checkout", "billing.portal") and not billing.ready():
         return 503, "Sandbox billing is offline."
-    if endpoint == "account.identity_link" and not identity.configured():
+    if endpoint in ("account.identity_link", "account.identity_refresh") and not identity.configured():
         return 404, None
     return None
 

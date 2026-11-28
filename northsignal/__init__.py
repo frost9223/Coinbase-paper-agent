@@ -108,7 +108,9 @@ def install(app):
                 and request.blueprint in {"account", "billing", "research"}
                 and request.method not in {"GET", "HEAD", "OPTIONS"}
             ):
-                if request.endpoint not in {"account.logout", "account.login", "account.identity_sign_in"}:
+                if request.endpoint not in {
+                    "account.logout", "account.login", "account.identity_sign_in", "account.identity_refresh",
+                }:
                     abort(403, description="Sign in with your North Signal password for this action.")
 
     # Runs after load_account, so the gate sees the signed-in account.

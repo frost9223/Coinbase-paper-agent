@@ -3,7 +3,7 @@ import time
 from functools import lru_cache
 from os import getenv
 
-from flask import Flask, jsonify, render_template_string, request, url_for
+from flask import Flask, g, jsonify, render_template_string, request, session, url_for
 
 from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, signal
 from backtest import backtest
@@ -129,7 +129,7 @@ PAGE = """
     <p role="status"></p>
     {% if account.apple %}<button id="paper-apple" type="button" hidden>Continue with Apple</button>{% endif %}
     {% if account.bridge %}
-    <div id="paper-identity-bridge" data-csrf="{{ account.csrf }}" hidden>
+    <div id="paper-identity-bridge" data-csrf="{{ account.csrf }}"{% if account.active %} data-active="1"{% endif %} hidden>
       <p>Use the same verified identity for your research account. Link once using your existing North Signal password. The email addresses must match.</p>
       <a href="{{ url_for('account.login') }}">Sign in to existing North Signal account first</a>
       <label for="bridge-password">North Signal password</label>
@@ -508,11 +508,13 @@ def dashboard():
             "url": project_url, "key": publishable_key, "bridge": bridge,
             "apple": bridge and app.config["IDENTITY_APPLE"],
             "csrf": auth.csrf_token() if bridge else "",
+            # True only while this browser holds a live bridge session: the page then keeps it fresh.
+            "active": bool(bridge and g.get("account") and "bridge_until" in session),
         }
     return render_template_string(PAGE, products=PRODUCTS,
                                   backtest_url=url_for("backtest.index"),
                                   account=account,
-                                  script=url_for("static", filename="paper.js", v="14"))
+                                  script=url_for("static", filename="paper.js", v="15"))
 
 
 @app.get("/signal/<product>")

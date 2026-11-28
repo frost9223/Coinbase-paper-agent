@@ -1,3 +1,5 @@
+import { endServerSession, keepBridgeFresh, takeSignOutMarker } from "./bridge-session.js?v=1";
+
 const TABLE = "paper_portfolios";
 
 export function cloudPortfolios(client, userId, products) {
@@ -60,13 +62,31 @@ export async function setupPaperAccount(products) {
         const response = await client.auth.getSession();
         if (response.error) throw response.error;
         session = response.data.session;
+        // The server ended a research session that began with this sign-in: end this side too.
+        // Always take the marker, so one left behind by a sign-out from this side cannot
+        // sign out a later sign-in.
+        const marked = takeSignOutMarker(document);
+        if (session && marked) {
+            const { error } = await client.auth.signOut({ scope: "local" });
+            if (error) throw error;
+            session = null;
+        }
     } catch {
         status.textContent = "Account sign-in is unavailable. You can practice in this browser.";
         return null;
     }
 
     const user = session?.user;
+    let leaving = false;
     client.auth.onAuthStateChange((event, next) => {
+        if (leaving) return;
+        // Signed out from this side (another tab, another page, a revoked session):
+        // end the server session too, so neither side stays signed in.
+        if (event === "SIGNED_OUT" && bridge?.dataset.active === "1") {
+            leaving = true;
+            void endServerSession({ csrf: bridge.dataset.csrf }).finally(() => location.reload());
+            return;
+        }
         if (event !== "INITIAL_SESSION" && next?.user?.id !== user?.id) location.reload();
     });
 
@@ -105,24 +125,30 @@ export async function setupPaperAccount(products) {
             }
             link.addEventListener("click", () => exchange("link"));
             login.addEventListener("click", () => exchange("sign-in"));
+            if (bridge.dataset.active === "1") {
+                // Re-check with Supabase every two minutes while this page is open and visible.
+                const keeper = keepBridgeFresh({
+                    client, userId: user.id, csrf: bridge.dataset.csrf,
+                    onEnded: () => {
+                        result.textContent = "Your research session ended. Choose Open linked research account to continue.";
+                    },
+                });
+                document.addEventListener("visibilitychange", () => void keeper.tick());
+            }
         }
         signOut.hidden = false;
         signOut.addEventListener("click", async () => {
             signOut.disabled = true;
+            leaving = true;
             try {
-                if (bridge) {
-                    const response = await fetch("/logout", {
-                        method: "POST", credentials: "same-origin",
-                        body: new URLSearchParams({ csrf: bridge.dataset.csrf }),
-                    });
-                    if (!response.ok) throw new Error();
-                }
+                if (bridge && !(await endServerSession({ csrf: bridge.dataset.csrf }))) throw new Error();
                 const { error } = await client.auth.signOut({ scope: "local" });
                 if (error) throw error;
                 location.reload();
             } catch {
                 status.textContent = "Could not sign out. Try again.";
                 signOut.disabled = false;
+                leaving = false;
             }
         });
         return cloudPortfolios(client, user.id, products);
