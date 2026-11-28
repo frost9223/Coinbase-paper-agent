@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import account_mail, auth, billing, identity, research, private_db, proxy
+from . import access, account_mail, auth, billing, identity, research, private_db, proxy
 from .db import accounts, migrate
 
 
@@ -79,9 +79,10 @@ def install(app):
     @app.before_request
     def load_account():
         g.account = None
+        # Every page knows who is signed in, except endpoints that never use the session.
         if (
-            request.blueprint in {"account", "billing", "research"}
-            and request.endpoint != "billing.webhook"
+            request.endpoint is not None
+            and request.endpoint not in access.SESSIONLESS
             and app.secret_key
             and session.get("account_id")
         ):
@@ -102,9 +103,16 @@ def install(app):
 
             if not g.account:
                 session.clear()
-            elif "bridge_until" in session and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            elif (
+                "bridge_until" in session
+                and request.blueprint in {"account", "billing", "research"}
+                and request.method not in {"GET", "HEAD", "OPTIONS"}
+            ):
                 if request.endpoint not in {"account.logout", "account.login", "account.identity_sign_in"}:
                     abort(403, description="Sign in with your North Signal password for this action.")
+
+    # Runs after load_account, so the gate sees the signed-in account.
+    access.install(app)
 
     @app.context_processor
     def platform_context():

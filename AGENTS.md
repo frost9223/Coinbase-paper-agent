@@ -19,7 +19,12 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
   - Both workflows run only by manual dispatch. Re-run them after any change; nothing runs automatically on push or merge.
 
 ## Current milestone
-TO BE SET BY THE OWNER. Phase 2D implementation work is complete and merged. Do not assume the next phase. Wait for the owner to name the milestone and its branch.
+Roadmap step 2 (identity, route protection, entitlements), approved by the owner on 2026-11-28 in four slices, each a draft PR with all identity flags off:
+1. Route protection and entitlements, branch `phase-3a-route-protection` (current). One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
+2. One session for both sign-in methods: refresh, strict revocation, unified sign-out.
+3. Sign-up through Supabase, unlinking and account recovery.
+4. Apple Sign In. Needs a paid Apple Developer membership: stop for owner approval of the cost first.
+Do not start a later slice until the owner approves it. Hosted migrations stay a separate owner decision.
 
 ## Working rules (unchanged)
 - Install dependencies in an isolated environment using `requirements-render.txt`; Playwright, aiosmtpd==1.4.6, compatible Chromium and Node.js are needed for the full QA runner.
