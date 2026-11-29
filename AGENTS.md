@@ -19,12 +19,15 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
   - Both workflows run only by manual dispatch. Re-run them after any change; nothing runs automatically on push or merge.
 
 ## Current milestone
-Roadmap step 2 (identity, route protection, entitlements), approved by the owner on 2026-11-28 in four slices, each a draft PR with all identity flags off:
-1. Route protection and entitlements: merged (PR #11, f156b19) and live. One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
-2. One session for both sign-in methods: merged (PR #12, 7da9dea) and live. Refresh every two minutes while the paper page is visible, an eight-hour absolute cap, strict revocation at refresh, unified sign-out. See `docs/phase-3b-session.md`.
-3. Sign-up through Supabase, unlinking and account recovery: merged (PR #13, d28e750) and live. A verified Supabase sign-in can create an account or reclaim an unverified, unpaid one; unlink needs a password session. No migration. See `docs/phase-3c-signup-unlink.md`.
-4. Apple Sign In (current), branch `phase-3d-apple`. Built with the Apple switch off; no Apple account, credential or spend. Hidden-email rules are pinned by tests, and the owner's Apple, Supabase and mail-sender setup is a runbook. The $99/year membership and turning it on are the owner's decision. See `docs/phase-3d-apple.md`.
-Do not start a later slice until the owner approves it. Hosted migrations stay a separate owner decision.
+Roadmap step 2 is complete in code: slices 1–4 merged (PR #11 f156b19, #12 7da9dea, #13 d28e750, #14 ff9c65d on 2026-11-29). Open owner decisions: the $99/year Apple Developer membership and turning Apple on (see `docs/phase-3d-apple.md`), and applying hosted migrations.
+
+Roadmap step 3 (product validation), approved by the owner on 2026-11-29. Design: `docs/superpowers/specs/2026-11-29-step-3-product-validation-design.md`. Plan: `docs/superpowers/plans/2026-11-29-step-3-product-validation.md`. Five slices, each a draft PR stacked on the one before:
+1. 3a Backtests (current), branch `step-3a-backtests`: `simulate()` pinned to hand-worked fixtures in `tests/fixtures/backtest_cases.json`.
+2. 3b Risk controls, branch `step-3b-risk-controls`: threshold and precedence tests in both engines, and both engines exit on the same candle for the same reason.
+3. 3c Exports, branch `step-3c-exports`: CSVs reconcile with the figures they came from; backups round-trip.
+4. 3d AI analytics, branch `step-3d-ai`: every gate, the provider payload and the fallbacks.
+5. 3e Portfolio sync, branch `step-3e-sync`: Supabase access rules proven on a disposable PostgreSQL; read-only drift check of the hosted policies on `frosty-ecosystem`.
+Pacing (owner, 2026-11-29): slices run back to back while clean. Stop and wait for the owner when a test catches a real bug in product code or a fix would change a number or behaviour users see. This replaces the step 2 "wait between slices" rule for step 3 only. Hosted migrations and hosted writes stay out of scope.
 
 ## Working rules (unchanged)
 - Install dependencies in an isolated environment using `requirements-render.txt`; Playwright, aiosmtpd==1.4.6, compatible Chromium and Node.js are needed for the full QA runner.
