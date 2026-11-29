@@ -108,6 +108,18 @@ class SupabasePolicyTests(unittest.TestCase):
                                    (USER_B,))
         self.assertEqual(cursor.rowcount, 0)
 
+    def test_unfiltered_update_cannot_touch_someone_elses_row(self):
+        # No WHERE clause, so no column is read and only the UPDATE policy applies: the SELECT
+        # policy can't be what hides B's row here.
+        self.seed(USER_B, '{"BTC-USD": {"owner": "B"}}')
+        self.as_user(USER_A)
+        cursor = self.conn.execute("""update public.paper_portfolios set portfolios = '{"BTC-USD": {"owner": "A"}}'""")
+        self.assertEqual(cursor.rowcount, 0)
+        self.conn.execute("reset role")
+        stored = self.conn.execute("select portfolios from public.paper_portfolios where user_id = %s",
+                                   (USER_B,)).fetchone()
+        self.assertEqual(stored, ({"BTC-USD": {"owner": "B"}},))
+
     def test_user_id_cannot_change(self):
         self.seed(USER_A)
         self.as_user(USER_A)

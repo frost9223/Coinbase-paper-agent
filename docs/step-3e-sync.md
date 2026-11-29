@@ -7,7 +7,7 @@ The paper simulator's optional cloud save writes to `public.paper_portfolios` on
 `tests/test_supabase_policies.py` applies `supabase/migrations/20261123002147_add_paper_portfolios.sql` verbatim to a throwaway PostgreSQL database. It adds a minimal stand-in for Supabase's auth schema: `auth.users`, and an `auth.uid()` that reads `request.jwt.claim.sub`. It runs in the QA runner's PostgreSQL stage and is skipped without `NORTH_TEST_PG_URL`. The tests prove that:
 
 - a signed-in user reads and writes only their own row
-- a user can't insert a row for another user (row-level security), can't update another user's row (0 rows), can't change `user_id`, and can't delete their row (no grants)
+- a user can't insert a row for another user (row-level security), can't update another user's row (0 rows, including an update with no WHERE clause, which only the UPDATE policy can stop), can't change `user_id`, and can't delete their row (no grants)
 - `anon` has no access at all
 - pairs other than BTC-USD and ETH-USD are rejected by the check constraint
 - a save made with a stale `revision` changes nothing, which is what the browser's conflict retry relies on
