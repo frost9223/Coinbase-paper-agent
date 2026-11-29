@@ -33,6 +33,7 @@ All four slices are merged. Hosted migrations stay a separate owner decision. Ro
 - Use the existing runner's sanitized environment, synthetic market data, mocked external providers and temporary databases. Do not inherit provider secrets.
 - Record exact test outcomes, skips and errors; never treat a skip as a pass.
 - Fix regressions without removing features or weakening tests.
+- After a deploy, run the `Live paper-flow check` workflow (manual dispatch; default site is the Render URL). It runs `tests/live_smoke.py` in guest mode: no sign-in, no secret, nothing written to the site's database. `tests/live_smoke_local.py` proves the check passes on a healthy app and fails when prices are down, and runs in Platform checks and local QA.
 - Keep identity and Apple flags off by default.
 - Do not apply hosted migrations.
 - Work on a named feature branch, never directly on main. Open pull requests as drafts.

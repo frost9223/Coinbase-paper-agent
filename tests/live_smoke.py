@@ -1,0 +1,207 @@
+"""Run the guest paper-trading flow end to end against a running site.
+
+    python tests/live_smoke.py https://coinbase-paper-agent.onrender.com
+
+It opens /paper in a phone-size browser, checks a price, buys, sells, queues and
+cancels a limit order, exports a backup and reloads. Everything it trades is
+simulated and lives in that browser's own storage, so it never signs in, never
+needs a secret and never writes to the site's database. The only load it adds is
+the few price requests the page makes itself.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.parse
+from contextlib import contextmanager
+from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
+
+PHONE = {"width": 390, "height": 844}
+
+
+class StepFailed(Exception):
+    pass
+
+
+class Report:
+    def __init__(self):
+        self.rows = []
+
+    @contextmanager
+    def step(self, name):
+        started = time.monotonic()
+        try:
+            yield
+        except (AssertionError, PlaywrightError, StepFailed) as error:
+            detail = " ".join(str(error).split())[:300] or error.__class__.__name__
+            self.rows.append((name, "FAIL", time.monotonic() - started, detail))
+            raise StepFailed(name) from error
+        self.rows.append((name, "PASS", time.monotonic() - started, ""))
+
+    def text(self, origin):
+        width = max(len(row[0]) for row in self.rows)
+        lines = [f"Live paper-flow check of {origin}"]
+        for name, outcome, seconds, detail in self.rows:
+            lines.append(f"{outcome}  {name.ljust(width)}  {seconds:6.1f}s  {detail}".rstrip())
+        return "\n".join(lines)
+
+    def markdown(self, origin):
+        failed = any(row[1] == "FAIL" for row in self.rows)
+        lines = [
+            f"### Live paper-flow check: {'FAILED' if failed else 'passed'}",
+            f"Site: `{origin}`",
+            "",
+            "| Step | Result | Seconds | Detail |",
+            "| --- | --- | ---: | --- |",
+        ]
+        for name, outcome, seconds, detail in self.rows:
+            lines.append(f"| {name} | {outcome} | {seconds:.1f} | {detail.replace('|', '/')} |")
+        return "\n".join(lines) + "\n"
+
+
+def wake(request, origin, patience):
+    """Poll /health until the host answers; a sleeping free instance can take a minute."""
+    deadline = time.monotonic() + patience
+    last = "no answer"
+    while True:
+        try:
+            response = request.get(origin + "/health", timeout=20000)
+            last = f"HTTP {response.status}"
+            if response.ok:
+                return
+        except PlaywrightError as error:
+            last = (str(error).strip().splitlines() or [error.__class__.__name__])[0][:90]
+        if time.monotonic() > deadline:
+            raise StepFailed(f"/health did not answer within {patience:.0f}s (last: {last})")
+        time.sleep(3)
+
+
+def image_ok(request, origin, path, kind):
+    response = request.get(origin + path, timeout=20000)
+    assert response.ok, f"{path} answered HTTP {response.status}"
+    content = response.headers.get("content-type", "")
+    assert content.startswith("image/") and kind in content, f"{path} content type was {content!r}"
+    assert len(response.body()) > 100, f"{path} was empty"
+
+
+def run(origin, patience, executable, screenshot):
+    report = Report()
+    problems = []
+    with sync_playwright() as pw:
+        request = pw.request.new_context()
+        browser = pw.chromium.launch(executable_path=executable or None)
+        context = browser.new_context(
+            viewport=PHONE, is_mobile=True, has_touch=True, accept_downloads=True
+        )
+        page = context.new_page()
+        page.set_default_timeout(45000)
+        seen = []
+
+        def note(response):
+            path = urllib.parse.urlsplit(response.url).path
+            seen.append((path, response.status))
+            if response.status >= 500:
+                problems.append(f"HTTP {response.status} for {path}")
+
+        def answered(*prefixes):
+            return any(path.startswith(prefixes) and status == 200 for path, status in seen)
+
+        page.on("pageerror", lambda error: problems.append(f"page error: {error}"))
+        page.on("response", note)
+        try:
+            with report.step("Site wakes and answers /health"):
+                wake(request, origin, patience)
+            with report.step("Browser icons are served"):
+                image_ok(request, origin, "/favicon.ico", "icon")
+                image_ok(request, origin, "/apple-touch-icon.png", "png")
+            with report.step("Open /paper and the page finishes loading"):
+                assert page.goto(origin + "/paper").ok
+                expect(page.locator("[data-pair-summary]")).to_have_count(2)
+                buy = page.get_by_role("button", name="Paper Buy", exact=True)
+                expect(buy).to_be_enabled()
+                expect(page.locator("#paper-storage-note")).to_contain_text("saved in this browser")
+            with report.step("Paper check reads the live price and draws the chart"):
+                page.get_by_role("button", name="Run paper check", exact=True).click()
+                status = page.locator("#status")
+                expect(status).not_to_have_text("Checking Coinbase…")
+                expect(status).not_to_be_empty()
+                for text in ("Market data unavailable", "Check your connection"):
+                    expect(status).not_to_contain_text(text)
+                expect(page.locator("#price")).not_to_have_text("—")
+                assert answered("/market/"), f"no chart data answered 200 (saw {seen[-6:]})"
+                assert answered("/signal/", "/quote/"), f"no price answered 200 (saw {seen[-6:]})"
+            with report.step("Paper Buy fills and appears in Paper trades"):
+                page.get_by_role("button", name="Paper Buy", exact=True).click()
+                expect(page.locator("#status")).to_contain_text("Paper buy filled.")
+                expect(page.locator("#cash")).to_have_text("$990.00")
+                expect(page.locator("#history li")).to_have_count(1)
+            with report.step("Paper Sell closes the position into the journal"):
+                page.locator("#sell-portion").select_option("100")
+                page.get_by_role("button", name="Paper Sell", exact=True).click()
+                expect(page.locator("#status")).to_contain_text("Paper sell filled.")
+                expect(page.locator("#history li")).to_have_count(2)
+                expect(page.locator("#round-trips li")).to_have_count(1)
+            with report.step("A limit order can be queued and cancelled"):
+                page.locator(".limit-panel summary").click()
+                page.locator("#limit-side").select_option("BUY")
+                page.locator("#limit-price").fill("1.00")
+                page.locator("#queue-limit").click()
+                expect(page.locator("#limit-status")).to_contain_text("Paper limit order placed.")
+                expect(page.locator("#pending-limit")).not_to_contain_text("No limit order queued")
+                page.locator("#cancel-limit").click()
+                expect(page.locator("#limit-status")).to_contain_text("Paper limit order canceled.")
+                expect(page.locator("#pending-limit")).to_contain_text("No limit order queued")
+            with report.step("Backup download holds both trades"):
+                with page.expect_download() as download:
+                    page.locator("#backup-export").click()
+                backup = json.loads(Path(download.value.path()).read_text())
+                trades = backup["portfolios"]["BTC-USD"]["trades"]
+                assert len(trades) == 2, f"backup held {len(trades)} trades, expected 2"
+            with report.step("A reload keeps the portfolio"):
+                before = page.locator("#cash").inner_text()
+                page.reload()
+                expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
+                expect(page.locator("#cash")).to_have_text(before)
+                expect(page.locator("#history li")).to_have_count(2)
+            with report.step("No page errors and no HTTP 5xx during the run"):
+                assert not problems, "; ".join(problems[:5])
+        except StepFailed:
+            if screenshot:
+                try:
+                    page.screenshot(path=screenshot, full_page=True)
+                except PlaywrightError:
+                    pass
+        finally:
+            browser.close()
+            request.dispose()
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("origin", help="site address, for example https://example.onrender.com")
+    parser.add_argument("--wake-seconds", type=float, default=150,
+                        help="how long to wait for a sleeping host (default 150)")
+    parser.add_argument("--browser-executable", default=os.environ.get("BROWSER_EXECUTABLE"))
+    parser.add_argument("--screenshot", default="live-smoke-failure.png",
+                        help="where to save a screenshot if a step fails")
+    args = parser.parse_args()
+    origin = args.origin.rstrip("/")
+    if not origin.startswith(("http://", "https://")):
+        parser.error("origin must start with http:// or https://")
+    report = run(origin, args.wake_seconds, args.browser_executable, args.screenshot)
+    print(report.text(origin))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(report.markdown(origin))
+    return 1 if any(row[1] == "FAIL" for row in report.rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
