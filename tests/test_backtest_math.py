@@ -32,7 +32,7 @@ def run_case(case, **overrides):
     if "cooldown_minutes" in case["rules"]:
         rules["cooldown_minutes"] = int(case["rules"]["cooldown_minutes"])
     rules.update(overrides)
-    return simulate(bars, BASE_T, budget=Decimal(case["budget"]), step=60,
+    return simulate(bars, BASE_T + case.get("start", 0), budget=Decimal(case["budget"]), step=60,
                     fast=case["fast"], slow=case["slow"], **rules)
 
 
@@ -52,7 +52,10 @@ class BacktestMath(unittest.TestCase):
                 expect = case["expect"]
                 for key in ("equity", "drawdown", "realized_pnl", "win_rate", "profit_factor",
                             "hold_equity", "hold_drawdown"):
-                    self.assertEqual(str(result[key].quantize(TWELVE)), expect[key], key)
+                    if expect[key] is None:
+                        self.assertIsNone(result[key], key)
+                    else:
+                        self.assertEqual(str(result[key].quantize(TWELVE)), expect[key], key)
                 self.assertEqual((result["buys"], result["sells"]), (expect["buys"], expect["sells"]))
                 expected_fills = [[t, side, reason, Decimal(price)] for t, side, reason, price in expect["fills"]]
                 self.assertEqual(fill_rows(result), expected_fills)
