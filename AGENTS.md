@@ -23,8 +23,8 @@ Roadmap step 2 (identity, route protection, entitlements), approved by the owner
 1. Route protection and entitlements: merged (PR #11, f156b19) and live. One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
 2. One session for both sign-in methods: merged (PR #12, 7da9dea) and live. Refresh every two minutes while the paper page is visible, an eight-hour absolute cap, strict revocation at refresh, unified sign-out. See `docs/phase-3b-session.md`.
 3. Sign-up through Supabase, unlinking and account recovery: merged (PR #13, d28e750) and live. A verified Supabase sign-in can create an account or reclaim an unverified, unpaid one; unlink needs a password session. No migration. See `docs/phase-3c-signup-unlink.md`.
-4. Apple Sign In (current), branch `phase-3d-apple`. Built with the Apple switch off; no Apple account, credential or spend. Hidden-email rules are pinned by tests, and the owner's Apple, Supabase and mail-sender setup is a runbook. The $99/year membership and turning it on are the owner's decision. See `docs/phase-3d-apple.md`.
-Do not start a later slice until the owner approves it. Hosted migrations stay a separate owner decision.
+4. Apple Sign In: merged (PR #14, ff9c65d) and live with the Apple switch off; no Apple account, credential or spend. Hidden-email rules are pinned by tests, and the owner's Apple, Supabase and mail-sender setup is a runbook. The $99/year membership and turning it on are the owner's decision. See `docs/phase-3d-apple.md`.
+All four slices are merged. Hosted migrations stay a separate owner decision. Roadmap step 3 (product validation) began on the owner's go-ahead on 2026-11-29.
 
 ## Working rules (unchanged)
 - Install dependencies in an isolated environment using `requirements-render.txt`; Playwright, aiosmtpd==1.4.6, compatible Chromium and Node.js are needed for the full QA runner.

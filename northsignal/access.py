@@ -28,6 +28,8 @@ RULES = {
     "paper_quote": ANYONE,
     "market.market_snapshot": ANYONE,
     "health": ANYONE,
+    "favicon": ANYONE,
+    "apple_touch_icon": ANYONE,
     "static": ANYONE,
     # Account entry points
     "account.register": ANYONE,
@@ -54,7 +56,7 @@ RULES = {
 }
 
 # Endpoints that never read the session cookie.
-SESSIONLESS = {"billing.webhook", "static", "health"}
+SESSIONLESS = {"billing.webhook", "static", "health", "favicon", "apple_touch_icon"}
 
 
 def offline_answer(endpoint):
