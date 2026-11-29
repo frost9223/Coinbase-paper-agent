@@ -36,7 +36,7 @@ def run_case(case, **overrides):
     if "cooldown_minutes" in case["rules"]:
         rules["cooldown_minutes"] = int(case["rules"]["cooldown_minutes"])
     rules.update(overrides)
-    return simulate(bars, BASE_T, budget=Decimal(case["budget"]), step=60,
+    return simulate(bars, BASE_T + case.get("start", 0), budget=Decimal(case["budget"]), step=60,
                     fast=case["fast"], slow=case["slow"], **rules)
 
 
@@ -56,7 +56,10 @@ class BacktestMath(unittest.TestCase):
                 expect = case["expect"]
                 for key in ("equity", "drawdown", "realized_pnl", "win_rate", "profit_factor",
                             "hold_equity", "hold_drawdown"):
-                    self.assertEqual(str(result[key].quantize(TWELVE)), expect[key], key)
+                    if expect[key] is None:
+                        self.assertIsNone(result[key], key)
+                    else:
+                        self.assertEqual(str(result[key].quantize(TWELVE)), expect[key], key)
                 self.assertEqual((result["buys"], result["sells"]), (expect["buys"], expect["sells"]))
                 expected_fills = [[t, side, reason, Decimal(price)] for t, side, reason, price in expect["fills"]]
                 self.assertEqual(fill_rows(result), expected_fills)
@@ -129,7 +132,15 @@ class ServerExitBoundaries(unittest.TestCase):
                 self.assertEqual([row[:3] for row in fired], [[fill_at, "SELL", name]])
                 self.assertEqual(rule_fills(run_exit(holds, **rules)), [])
 
-    def test_max_loss_skips_the_next_buy_at_the_limit(self):
+    def test_max_loss_blocks_exactly_at_the_limit(self):
+        # $503 at 100 buys exactly 5 units; selling them at 100 returns exactly $497, so cash
+        # is exactly 994: a 0.6% loss. At a 0.6% limit the next BUY is skipped; at 0.61% it fills.
+        closes = [104, 100, 95, 95, 105]
+        self.assertEqual(run_exit(closes, budget="503")["buys"], 2)
+        self.assertEqual(run_exit(closes, budget="503", max_loss_percent="0.6")["buys"], 1)
+        self.assertEqual(run_exit(closes, budget="503", max_loss_percent="0.61")["buys"], 2)
+
+    def test_max_loss_skips_the_next_buy_past_the_limit(self):
         closes = [80, 70, 70, 70, 80]  # Sell at 80 leaves cash 895.2; then a fresh BUY signal.
         self.assertEqual(run_exit(closes, budget="500")["buys"], 2)
         self.assertEqual(run_exit(closes, budget="500", max_loss_percent=10)["buys"], 1)
