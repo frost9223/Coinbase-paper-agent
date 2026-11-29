@@ -48,22 +48,28 @@ class SupabasePolicyTests(unittest.TestCase):
             raise AssertionError("The PostgreSQL test role needs CREATEDB and CREATEROLE for the policy tests.")
         cls.database = "north_policy_" + uuid.uuid4().hex
         cls.admin.execute(f'create database "{cls.database}"')
-        # Roles are cluster-wide; create Supabase's two client roles only if this cluster lacks them.
-        cls.admin.execute("""
-            do $$ begin
-                if not exists (select from pg_roles where rolname = 'anon') then create role anon nologin; end if;
-                if not exists (select from pg_roles where rolname = 'authenticated') then
-                    create role authenticated nologin; end if;
-            end $$;""")
+        # Roles are cluster-wide. Create Supabase's two client roles only if this cluster lacks them,
+        # and drop exactly those afterwards: tests/test_private_db.py requires that they don't exist.
+        existing = {row[0] for row in cls.admin.execute(
+            "select rolname from pg_roles where rolname in ('anon', 'authenticated')")}
+        cls.created_roles = [role for role in ("anon", "authenticated") if role not in existing]
+        for role in cls.created_roles:
+            cls.admin.execute(f"create role {role} nologin")
         cls.url = make_url(admin_url).set(database=cls.database).render_as_string(hide_password=False)
-        with psycopg.connect(cls.url, autocommit=True) as setup:
-            setup.execute(AUTH_STAND_IN)
-            setup.execute(MIGRATION.read_text())
-            setup.execute("insert into auth.users (id) values (%s), (%s)", (USER_A, USER_B))
+        try:
+            with psycopg.connect(cls.url, autocommit=True) as setup:
+                setup.execute(AUTH_STAND_IN)
+                setup.execute(MIGRATION.read_text())
+                setup.execute("insert into auth.users (id) values (%s), (%s)", (USER_A, USER_B))
+        except Exception:
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls):
         cls.admin.execute(f'drop database if exists "{cls.database}" with (force)')
+        for role in cls.created_roles:
+            cls.admin.execute(f"drop role if exists {role}")
         cls.admin.close()
 
     def setUp(self):
