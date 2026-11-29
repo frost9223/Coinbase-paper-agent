@@ -77,6 +77,9 @@ export function bridgeFailureMessage(action, status) {
     if (action === "sign-up" && status === 409) {
         return "An account already exists for this email. Sign in with its North Signal password, then choose Link existing account.";
     }
+    if (action === "link" && status === 403) {
+        return "Could not link. Check your North Signal password, and that this sign-in uses the same email as your account. A hidden Apple email cannot be linked.";
+    }
     if (action === "sign-in" && status === 403) {
         return "This sign-in is not linked to a verified research account yet. Link your existing account, or create one from this sign-in.";
     }
