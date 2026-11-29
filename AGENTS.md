@@ -56,6 +56,7 @@ These add to the rules above and never loosen them.
 A step is done only when every item has linked evidence (PR, Actions run, deployed URL, or doc).
 - Step 3, product validation: the main paper-trading flow runs end to end on https://coinbase-paper-agent.onrender.com/paper; its automated tests pass in GitHub Actions; at least three outside users have tried it and their feedback is written down.
 - Step 4, commercial readiness: pricing and plan tiers defined; terms, privacy, and a visible "Paper trading only — not financial advice" disclaimer live; signup or waitlist writes to Supabase; a landing page explains the product.
+- The goal criteria above don't complete roadmap step 4 on their own. Payment acceptance and market-data licensing stay open owner decisions and must be settled before step 5 (private beta).
 
 ## Reporting
 End every session with three lists: Verified (what was tested and the link or log), Open (unresolved items with the next concrete action), and Needs owner (exact link, exact button or field, and what the owner should see afterward; assume an iPhone). Include the working URL for anything deployed.
