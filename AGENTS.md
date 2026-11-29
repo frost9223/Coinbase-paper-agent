@@ -37,6 +37,29 @@ All four slices are merged. Hosted migrations stay a separate owner decision. Ro
 - Do not apply hosted migrations.
 - Work on a named feature branch, never directly on main. Open pull requests as drafts.
 
+## Boundaries (owner-set 2026-11-29)
+These add to the rules above and never loosen them.
+- Paper trading only. Paper and live code paths stay separate: no shared keys, config, or a switch that turns one into the other. No live Coinbase keys in the repo, Render, or CI.
+- The owner chooses investments, amounts, and limits. Do not pick assets, set position sizes, or change risk limits on the owner's behalf.
+- Keep everything private. Do not make the repo, Render service, Supabase project, or any dashboard public, and do not share links or grant outside access.
+- Do not delete data. No dropping or truncating tables, deleting rows, deleting branches, or force-pushing. Disposable test accounts may be lost; beta or real user data may not.
+- Do not echo, log, or paste `DATABASE_URL`, keys, or passwords, including in PR descriptions and reports.
+
+## How to work
+- Build the smallest polished version that does the whole job. No speculative features.
+- Trace problems through the actual Actions run, Render logs, or Supabase logs, and cite the line that shows the cause.
+- After any change, test the main interaction: load `/paper`, sign in, and run a paper trade end to end.
+- "Continue" means resume from the last verified step. "Done" means move to the next step.
+- Ask only when the answer would change the result; otherwise choose, proceed, and note the choice.
+
+## Acceptance for the current goal (approved by the owner 2026-11-29)
+A step is done only when every item has linked evidence (PR, Actions run, deployed URL, or doc).
+- Step 3, product validation: the main paper-trading flow runs end to end on https://coinbase-paper-agent.onrender.com/paper; its automated tests pass in GitHub Actions; at least three outside users have tried it and their feedback is written down.
+- Step 4, commercial readiness: pricing and plan tiers defined; terms, privacy, and a visible "Paper trading only — not financial advice" disclaimer live; signup or waitlist writes to Supabase; a landing page explains the product.
+
+## Reporting
+End every session with three lists: Verified (what was tested and the link or log), Open (unresolved items with the next concrete action), and Needs owner (exact link, exact button or field, and what the owner should see afterward; assume an iPhone). Include the working URL for anything deployed.
+
 ## Launch roadmap
 1. Branch integration and baseline regression testing.
 2. Unified Supabase identity, Apple Sign In, server-side route protection and subscription entitlements.
