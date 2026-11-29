@@ -22,11 +22,12 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
 Roadmap step 2 is complete in code: slices 1–4 merged (PR #11 f156b19, #12 7da9dea, #13 d28e750, #14 ff9c65d on 2026-11-29). Open owner decisions: the $99/year Apple Developer membership and turning Apple on (see `docs/phase-3d-apple.md`), and applying hosted migrations.
 
 Roadmap step 3 (product validation), approved by the owner on 2026-11-29. Design: `docs/superpowers/specs/2026-11-29-step-3-product-validation-design.md`. Plan: `docs/superpowers/plans/2026-11-29-step-3-product-validation.md`. Five slices, each a draft PR stacked on the one before:
-1. 3a Backtests (current), branch `step-3a-backtests`: `simulate()` pinned to hand-worked fixtures in `tests/fixtures/backtest_cases.json`.
-2. 3b Risk controls, branch `step-3b-risk-controls`: threshold and precedence tests in both engines, and both engines exit on the same candle for the same reason.
-3. 3c Exports, branch `step-3c-exports`: CSVs reconcile with the figures they came from; backups round-trip.
-4. 3d AI analytics, branch `step-3d-ai`: every gate, the provider payload and the fallbacks.
-5. 3e Portfolio sync, branch `step-3e-sync`: Supabase access rules proven on a disposable PostgreSQL; read-only drift check of the hosted policies on `frosty-ecosystem`.
+1. 3a Backtests: draft PR #15 (`step-3a-backtests`). `simulate()` matches hand-worked fixtures in `tests/fixtures/backtest_cases.json` to 12 decimal places.
+2. 3b Risk controls: draft PR #16 (`step-3b-risk-controls`). Exit thresholds and precedence are pinned in both engines; `tests/fixtures/exit_paths.json` proves both engines exit on the same candle for the same reason.
+3. 3c Exports: draft PR #17 (`step-3c-exports`). CSVs reconcile with the portfolio and analytics; backups round-trip every saved field and accept the pre-mark shape.
+4. 3d AI analytics: draft PR #18 (`step-3d-ai`). Every gate, the provider payload, the five-per-day limit, the fallbacks and the 2,400-character cap.
+5. 3e Portfolio sync: draft PR on `step-3e-sync`. Supabase access rules are proven on a disposable PostgreSQL (`tests/test_supabase_policies.py`); the hosted policies on `frosty-ecosystem` showed no drift in a read-only check on 2026-11-29 (`docs/step-3e-sync.md`).
+Result: no product bugs found in any slice; no product code changed. Local QA on `step-3e-sync` (PostgreSQL 16 on loopback, Chromium 1243): paper engine 45/45, Flask/SQLite 115 run with 21 PostgreSQL-only skips, PostgreSQL 115/115 with no skips, loopback SMTP and browser stages passed. The PRs are stacked and need the owner's review and merge in order (#15 first).
 Pacing (owner, 2026-11-29): slices run back to back while clean. Stop and wait for the owner when a test catches a real bug in product code or a fix would change a number or behaviour users see. This replaces the step 2 "wait between slices" rule for step 3 only. Hosted migrations and hosted writes stay out of scope.
 
 ## Working rules (unchanged)
