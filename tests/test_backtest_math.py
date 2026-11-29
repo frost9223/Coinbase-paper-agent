@@ -140,5 +140,26 @@ class ServerExitBoundaries(unittest.TestCase):
         self.assertEqual(fill_rows(allowed)[-1][:2], [660, "BUY"])
 
 
+SERVER_RULES = {"stopLoss": "stop_loss", "takeProfit": "take_profit", "trailingStop": "trailing_stop"}
+
+
+class SharedExitPaths(unittest.TestCase):
+    def test_exit_paths_agree_with_shared_fixture(self):
+        paths = json.loads((FIXTURES / "exit_paths.json").read_text())
+        for name, path in paths.items():
+            if name.startswith("_"):
+                continue
+            with self.subTest(path=name):
+                result = run_exit(path["closes_after_entry"],
+                                  **{SERVER_RULES[key]: value for key, value in path["rules"].items()})
+                sells = [row for row in fill_rows(result) if row[1] == "SELL"]
+                exit = next(iter(sells), None)
+                # A crossover sell before the rule fires means the path is wrong, not the engine.
+                self.assertTrue(exit is None or exit[2] != "Crossover", f"crossover sell came first: {exit}")
+                actual = ({"trigger_index": (exit[0] - 360) // 60, "reason": exit[2]} if exit
+                          else {"trigger_index": None, "reason": None})
+                self.assertEqual(actual, path["expect"])
+
+
 if __name__ == "__main__":
     unittest.main()

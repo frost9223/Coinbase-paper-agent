@@ -78,3 +78,20 @@ test('cooldown blocks a strategy buy one minute before it ends', () => {
 test('cooldown allows a strategy buy once it ends', () => {
   assert.equal(strategyEntryBlock(flat(990, { cooldownMinutes: 5 }, sold), candle(900, 100, 'BUY'), 1000), undefined);
 });
+
+import { readFileSync } from 'node:fs';
+const exitPaths = JSON.parse(readFileSync(new URL('./fixtures/exit_paths.json', import.meta.url)));
+
+test('exit paths agree with the shared fixture', () => {
+  for (const [name, path] of Object.entries(exitPaths)) {
+    if (name.startsWith('_')) continue;
+    let portfolio = {
+      ...applyManualTrade(newPortfolio(), candle(300, 100), 'BUY', 100).portfolio,
+      exitRules: { ...noRules, ...path.rules },
+    };
+    path.closes_after_entry.forEach((close, k) => { portfolio = applySignal(portfolio, candle(360 + 60 * k, close)); });
+    const exit = portfolio.trades.find((trade) => trade.side === 'SELL');
+    const actual = exit ? { trigger_index: (exit.end - 360) / 60, reason: exit.source } : { trigger_index: null, reason: null };
+    assert.deepEqual(actual, path.expect, name);
+  }
+});
