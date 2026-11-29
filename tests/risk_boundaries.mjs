@@ -95,3 +95,37 @@ test('exit paths agree with the shared fixture', () => {
     assert.deepEqual(actual, path.expect, name);
   }
 });
+
+// Thresholds whose exact decimal value floating point lands just short of. The engine's
+// tolerance is what makes these fire; without it a user at exactly the threshold gets no exit.
+const enteredAt = (price, exitRules) => ({
+  ...applyManualTrade(newPortfolio(), candle(60, price), 'BUY', 100).portfolio,
+  exitRules: { ...noRules, ...exitRules },
+});
+
+test('stop loss fires when float rounding lands just short (entry 0.30, 10%, close 0.27)', () => {
+  assert.ok((0.27 - 0.3) / 0.3 * 100 > -10, 'fixture must exercise the rounding');
+  assert.equal(lastSource(applySignal(enteredAt(0.3, { stopLoss: 10 }), candle(120, 0.27))), 'Stop loss');
+});
+
+test('take profit fires when float rounding lands just short (entry 1.10, 5%, close 1.155)', () => {
+  assert.ok((1.155 - 1.1) / 1.1 * 100 < 5, 'fixture must exercise the rounding');
+  assert.equal(lastSource(applySignal(enteredAt(1.1, { takeProfit: 5 }), candle(120, 1.155))), 'Take profit');
+});
+
+test('max loss blocks at a limit float rounding puts just short (29%, cash 710)', () => {
+  assert.ok((1000 - 710) / 1000 * 100 < 29, 'fixture must exercise the rounding');
+  assert.ok(strategyEntryBlock(flat(710, { maxLossPercent: 29 }), candle(120, 100, 'BUY'), 1000));
+});
+
+test('a sell limit fills exactly at its limit price', () => {
+  const placed = placeLimitOrder(entered(), { side: 'SELL', limitPrice: 105, sellPercent: 100, placedAt: 60 });
+  assert.equal(lastSource(applySignal(placed.portfolio, candle(120, 105))), 'Limit order');
+});
+
+test('a buy limit fills exactly at its limit price', () => {
+  const placed = placeLimitOrder(flat(1000, {}), { side: 'BUY', limitPrice: 95, buySize: 100, placedAt: 60 });
+  assert.ok(placed.portfolio.pendingLimitOrder, placed.message);
+  const after = applySignal(placed.portfolio, candle(120, 95));
+  assert.deepEqual([after.trades.at(-1).side, lastSource(after)], ['BUY', 'Limit order']);
+});
