@@ -1,0 +1,80 @@
+// Roadmap step 3b: exit-rule thresholds and precedence in the browser engine.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { placeLimitOrder } from '../static/limit-orders.js';
+import { newPortfolio, applySignal, applyManualTrade } from '../static/paper.js';
+import { strategyEntryBlock } from '../static/positions.js';
+
+const candle = (end, price, side = 'HOLD') => ({ end, price, side });
+const noRules = { stopLoss: null, takeProfit: null, trailingStop: null, strategyEnabled: true };
+// A $100 manual buy at price 100, filled at the candle that closed at 60.
+const entered = (exitRules = {}) => ({
+  ...applyManualTrade(newPortfolio(), candle(60, 100), 'BUY', 100).portfolio,
+  exitRules: { ...noRules, ...exitRules },
+});
+const lastSource = (portfolio) => portfolio.trades.at(-1).source;
+const sells = (portfolio) => portfolio.trades.filter((trade) => trade.side === 'SELL');
+
+for (const [name, rules, fires, holds, source] of [
+  ['stop loss at exactly -5%', { stopLoss: 5 }, 95, 95.01, 'Stop loss'],
+  ['take profit at exactly +10%', { takeProfit: 10 }, 110, 109.99, 'Take profit'],
+]) {
+  test(`${name} fires`, () => {
+    assert.equal(lastSource(applySignal(entered(rules), candle(120, fires))), source);
+  });
+  test(`${name} holds just short of the threshold`, () => {
+    assert.equal(sells(applySignal(entered(rules), candle(120, holds))).length, 0);
+  });
+}
+
+test('trailing stop fires at exactly 3% under the peak', () => {
+  const peaked = applySignal(entered({ trailingStop: 3 }), candle(120, 110));
+  assert.equal(lastSource(applySignal(peaked, candle(180, 106.7))), 'Trailing stop');
+});
+
+test('trailing stop holds just short of 3% under the peak', () => {
+  const peaked = applySignal(entered({ trailingStop: 3 }), candle(120, 110));
+  assert.equal(sells(applySignal(peaked, candle(180, 106.71))).length, 0);
+});
+
+test('stop loss beats take profit and a pending limit on the same candle', () => {
+  const placed = placeLimitOrder(entered({ stopLoss: 5, takeProfit: 1 }),
+    { side: 'SELL', limitPrice: 90, sellPercent: 100, placedAt: 60 });
+  assert.ok(placed.portfolio.pendingLimitOrder);
+  const after = applySignal(placed.portfolio, candle(120, 95));
+  assert.equal(lastSource(after), 'Stop loss');
+  assert.equal(sells(after).length, 1);
+  assert.equal(after.pendingLimitOrder, undefined);
+});
+
+test('a pending limit order beats the strategy signal', () => {
+  const placed = placeLimitOrder(entered(),
+    { side: 'SELL', limitPrice: 100, sellPercent: 100, placedAt: 60 });
+  const after = applySignal(placed.portfolio, candle(120, 101, 'SELL'));
+  assert.equal(lastSource(after), 'Limit order');
+  assert.equal(sells(after).length, 1);
+});
+
+const flat = (cash, exitRules, trades = []) => ({ ...newPortfolio(), cash, trades, exitRules: { ...noRules, ...exitRules } });
+
+test('max loss blocks a strategy buy at exactly the limit', () => {
+  assert.ok(strategyEntryBlock(flat(900, { maxLossPercent: 10 }), candle(120, 100, 'BUY'), 1000));
+});
+
+test('max loss allows a strategy buy just inside the limit', () => {
+  assert.equal(strategyEntryBlock(flat(900.01, { maxLossPercent: 10 }), candle(120, 100, 'BUY'), 1000), undefined);
+});
+
+const sold = [
+  { side: 'BUY', end: 300, price: 100, units: 0.5, source: 'Strategy' },
+  { side: 'SELL', end: 600, price: 100, units: 0.5, source: 'Strategy' },
+];
+
+test('cooldown blocks a strategy buy one minute before it ends', () => {
+  const block = strategyEntryBlock(flat(990, { cooldownMinutes: 5 }, sold), candle(840, 100, 'BUY'), 1000);
+  assert.match(block, /1 minute remaining/);
+});
+
+test('cooldown allows a strategy buy once it ends', () => {
+  assert.equal(strategyEntryBlock(flat(990, { cooldownMinutes: 5 }, sold), candle(900, 100, 'BUY'), 1000), undefined);
+});
