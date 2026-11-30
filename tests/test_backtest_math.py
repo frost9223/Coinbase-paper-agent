@@ -9,7 +9,11 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from backtest import simulate
+import csv
+from base64 import b64decode
+from io import StringIO
+
+from backtest import fills_csv, simulate
 from test_platform import PlatformCase
 
 BASE_T = 1735689600
@@ -170,6 +174,22 @@ class SharedExitPaths(unittest.TestCase):
                 actual = ({"trigger_index": (exit[0] - 360) // 60, "reason": exit[2]} if exit
                           else {"trigger_index": None, "reason": None})
                 self.assertEqual(actual, path["expect"])
+
+
+class BacktestExport(unittest.TestCase):
+    def test_fills_csv_matches_simulation(self):
+        case = load_case("win_loss_with_gap")
+        result = run_case(case)
+        text = b64decode(fills_csv(result["fills"], "BTC-USD", 60, 2, 3, Decimal(0))).decode("utf-8")
+        header, *rows = list(csv.reader(StringIO(text)))
+        self.assertEqual(header, ["timestamp_utc", "product", "candle_minutes", "side", "reason", "units",
+                                  "price_usd", "fast_sma_period", "slow_sma_period", "slippage_bps"])
+        self.assertEqual(len(rows), 4)
+        for row, fill, expected in zip(rows, result["fills"], case["expect"]["fills"]):
+            self.assertEqual(row[0], fill["time"].isoformat())
+            self.assertEqual((row[1], row[2], row[7], row[8], row[9]), ("BTC-USD", "1", "2", "3", "0"))
+            self.assertEqual([row[3], row[4], Decimal(row[6])], [expected[1], expected[2], Decimal(expected[3])])
+            self.assertEqual(Decimal(row[5]), fill["units"])
 
 
 if __name__ == "__main__":
