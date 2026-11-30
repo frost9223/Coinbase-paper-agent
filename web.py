@@ -12,10 +12,12 @@ from backtest import backtest
 from market import market
 from northsignal import install
 from northsignal import auth, identity
+from northsignal.live import live
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
 app.register_blueprint(market)
+app.register_blueprint(live)
 install(app)
 
 PAGE = """

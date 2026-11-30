@@ -13,8 +13,9 @@ SIGNED_IN = "signed_in"
 VERIFIED = "verified"
 PREMIUM = "premium"
 WEBHOOK = "webhook"  # authenticated by the provider's signature in the view, never by session
+LIVE_OWNER = "live_owner"  # read-only live balances: the view checks its own password, never the session
 
-LEVELS = (ANYONE, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK)
+LEVELS = (ANYONE, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK, LIVE_OWNER)
 
 RULES = {
     # Public pages, simulator and price feeds
@@ -53,10 +54,12 @@ RULES = {
     "research.explain": PREMIUM,
     # Provider callbacks
     "billing.webhook": WEBHOOK,
+    # Owner only, off unless configured (northsignal/live.py)
+    "live.balances": LIVE_OWNER,
 }
 
 # Endpoints that never read the session cookie.
-SESSIONLESS = {"billing.webhook", "static", "health", "favicon", "apple_touch_icon"}
+SESSIONLESS = {"billing.webhook", "live.balances", "static", "health", "favicon", "apple_touch_icon"}
 
 
 def offline_answer(endpoint):
@@ -99,7 +102,7 @@ def install(app, rules=None):
         level = table.get(endpoint)
         if level is None:
             abort(403)  # closed by default: no access level declared
-        if level in (ANYONE, WEBHOOK):
+        if level in (ANYONE, WEBHOOK, LIVE_OWNER):
             return None
         offline = offline_answer(endpoint)
         if offline:
