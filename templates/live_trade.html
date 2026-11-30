@@ -1,0 +1,64 @@
+{% extends "base.html" %}{% block title %}Live trading · North Signal{% endblock %}
+{% block body %}<div class="page-head">
+<h1>Live trading</h1>
+<p>Real money on your Coinbase account, separate from paper trading. Market orders only: every order shows a Coinbase preview first and is placed only when you confirm it.</p>
+</div>
+{% if mode == "message" %}
+<p class="alert" role="alert">{{ message }}</p>
+<div class="actions"><a class="button secondary" href="{{ url_for('live_trade.trade_page') }}">Back to live trading</a></div>
+{% elif mode == "preview" %}
+<div class="panel table-wrap"><table><caption>Review this order</caption><tbody>
+<tr><th scope="row">Coin</th><td>{{ product }}</td></tr>
+<tr><th scope="row">Side</th><td>{{ side }}</td></tr>
+<tr><th scope="row">Amount</th><td>{{ amount }}</td></tr>
+{% if size %}<tr><th scope="row">About</th><td>{{ size }} {{ base }}</td></tr>{% endif %}
+<tr><th scope="row">Best bid / ask</th><td>{{ bid }} / {{ ask }}</td></tr>
+<tr><th scope="row">Estimated fee</th><td>{{ fee }}</td></tr>
+<tr><th scope="row">Order total</th><td>{{ total }}</td></tr>
+</tbody></table></div>
+{% for warning in warnings %}<p class="alert">Coinbase: {{ warning }}</p>{% endfor %}
+<section class="auth"><form method="post" action="{{ url_for('live_trade.confirm') }}">
+<input type="hidden" name="token" value="{{ token }}">
+<button>Confirm: place this real order</button>
+</form>
+<p>This preview works once and expires in {{ minutes }} minutes. The price can move a little before the order fills.</p>
+<a class="text-link" href="{{ url_for('live_trade.trade_page') }}">Cancel</a></section>
+{% elif mode == "result" %}
+<div class="panel table-wrap"><table><caption>Order sent to Coinbase</caption><tbody>
+<tr><th scope="row">Coin</th><td>{{ product }}</td></tr>
+<tr><th scope="row">Side</th><td>{{ side }}</td></tr>
+<tr><th scope="row">Amount</th><td>{{ amount }}</td></tr>
+<tr><th scope="row">Status</th><td>{{ order_status }}</td></tr>
+{% if filled %}<tr><th scope="row">Filled</th><td>{{ filled }}</td></tr>{% endif %}
+{% if price %}<tr><th scope="row">Average price</th><td>{{ price }}</td></tr>{% endif %}
+{% if fees %}<tr><th scope="row">Fees</th><td>{{ fees }}</td></tr>{% endif %}
+<tr><th scope="row">Order ID</th><td>{{ order_id }}</td></tr>
+</tbody></table></div>
+{% if not counted %}<p class="alert" role="status">Coinbase's order list doesn't show this order yet, so new orders wait until it does. Reload the live trading page in a moment: it should appear under today's orders. If it doesn't, set NORTH_LIVE_TRADING to off on Render and tell Claude.</p>{% endif %}
+<div class="actions"><a class="button secondary" href="{{ url_for('live_trade.trade_page') }}">Back to live trading</a></div>
+{% else %}
+{% if busy %}<p class="alert" role="status">An earlier order is still settling. Reload in a moment before placing another.</p>{% endif %}
+{% if unseen %}<p class="alert" role="status">Coinbase's order list doesn't show your last order yet, so new orders wait until it does. Reload in a moment. If it still doesn't show, set NORTH_LIVE_TRADING to off on Render and tell Claude.</p>{% endif %}
+<div class="panel table-wrap"><table><caption>Your limits</caption><tbody>
+<tr><th scope="row">Coins</th><td>{{ limits.products | join(", ") }}</td></tr>
+<tr><th scope="row">Most per order</th><td>{{ usd(limits.max_order) }}</td></tr>
+<tr><th scope="row">Most per day</th><td>{{ usd(limits.max_day) }}</td></tr>
+<tr><th scope="row">Used today</th><td>{{ used }}</td></tr>
+<tr><th scope="row">Left today</th><td>{{ left }}</td></tr>
+</tbody></table></div>
+<section class="auth"><form method="post" action="{{ url_for('live_trade.preview') }}" autocomplete="off">
+<label>Coin<select name="product">{% for product in limits.products %}<option>{{ product }}</option>{% endfor %}</select></label>
+<label>Buy or sell<select name="side"><option value="BUY">Buy</option><option value="SELL">Sell</option></select></label>
+<label>Amount in dollars<input name="amount" inputmode="decimal" maxlength="16" required></label>
+<button>Preview order</button>
+</form>
+<p>Nothing is ordered until you confirm the preview. Today resets at midnight Chicago time. To switch live trading off, set NORTH_LIVE_TRADING to off on Render.</p></section>
+<div class="panel table-wrap"><table><caption>Balances</caption><thead><tr><th scope="col">Asset</th><th scope="col">Available</th><th scope="col">On hold</th></tr></thead><tbody>
+{% for row in balances %}<tr><th scope="row">{{ row.currency }}</th><td>{{ row.available }}</td><td>{{ row.hold }}</td></tr>{% else %}<tr><td colspan="3">No balance in these coins.</td></tr>{% endfor %}
+</tbody></table></div>
+<div class="panel table-wrap"><table><caption>Today's orders from this page</caption><thead><tr><th scope="col">Time</th><th scope="col">Order</th><th scope="col">Value</th><th scope="col">Status</th></tr></thead><tbody>
+{% for row in orders %}<tr><th scope="row">{{ row.time }}</th><td>{{ row.side }} {{ row.product }}</td><td>{{ row.value }}</td><td>{{ row.status }}</td></tr>{% else %}<tr><td colspan="4">None yet today.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endblock %}
+{% block footer %}<strong>North Signal</strong><span>Live orders use real money on your Coinbase account. Not financial advice.</span>{% endblock %}

@@ -13,7 +13,7 @@ SIGNED_IN = "signed_in"
 VERIFIED = "verified"
 PREMIUM = "premium"
 WEBHOOK = "webhook"  # authenticated by the provider's signature in the view, never by session
-LIVE_OWNER = "live_owner"  # read-only live balances: the view checks its own password, never the session
+LIVE_OWNER = "live_owner"  # live pages: the view checks its own password, never the session
 
 LEVELS = (ANYONE, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK, LIVE_OWNER)
 
@@ -54,12 +54,18 @@ RULES = {
     "research.explain": PREMIUM,
     # Provider callbacks
     "billing.webhook": WEBHOOK,
-    # Owner only, off unless configured (northsignal/live.py)
+    # Owner only, off unless configured (northsignal/live.py, northsignal/live_trade.py)
     "live.balances": LIVE_OWNER,
+    "live_trade.trade_page": LIVE_OWNER,
+    "live_trade.preview": LIVE_OWNER,  # also checks the request's origin
+    "live_trade.confirm": LIVE_OWNER,  # also needs a single-use preview token
 }
 
 # Endpoints that never read the session cookie.
-SESSIONLESS = {"billing.webhook", "live.balances", "static", "health", "favicon", "apple_touch_icon"}
+SESSIONLESS = {
+    "billing.webhook", "live.balances", "live_trade.trade_page", "live_trade.preview",
+    "live_trade.confirm", "static", "health", "favicon", "apple_touch_icon",
+}
 
 
 def offline_answer(endpoint):
