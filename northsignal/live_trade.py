@@ -17,8 +17,10 @@ Off (a plain 404) unless NORTH_LIVE_TRADING is "on" and the key and password are
   NORTH_LIVE_TRADE_MAX_ORDER_USD       most per order, in dollars
   NORTH_LIVE_TRADE_MAX_DAY_USD         most per day, in dollars
 
-Previews live in this process's memory, so they need gunicorn's default single
-worker. With more workers a confirm can land elsewhere and is refused, never sent.
+Previews and not-yet-listed orders live in this process's memory, so trading needs one
+web process (gunicorn's default). When the server reports several (Render sets
+WEB_CONCURRENCY from the plan's CPUs), every page refuses to trade. Orders are placed one
+at a time, so a threaded server can't let two confirms pass the daily limit together.
 """
 import hmac
 import re
@@ -64,6 +66,7 @@ CSP = (
 _pending = {}
 _unseen = set()  # orders placed here that Coinbase's order list has not shown yet
 _lock = threading.Lock()
+_placing = threading.Lock()  # held from the limit check until the order is counted
 
 
 def configured():
@@ -247,6 +250,10 @@ def gate(post=False):
         )))
     if post and not same_origin():
         stop(403, "This form has to be sent from the live trading page itself. Nothing was ordered.")
+    if request.environ.get("wsgi.multiprocess"):
+        stop(503, "Live trading is off because this server runs more than one web process, so a "
+             "preview could land in one and its confirm in another. Set WEB_CONCURRENCY to 1 on "
+             "Render. Nothing was ordered.")
     limits, problems = settings()
     if problems:
         stop(503, "Live trading is off until these settings are fixed on Render: "
@@ -382,36 +389,38 @@ def confirm():
         stop(410, "That preview was already used or has expired, so this tap did nothing. If you "
              "tapped Confirm twice, the first tap may have placed the order: check today's orders "
              "on the live trading page before trying again.")
-    # The limits or today's total may have changed since the preview.
-    within_limits(client, limits, order["product"], order["amount"])
-    client_order_id = PREFIX + uuid.uuid4().hex
-    try:
-        if order["side"] == "BUY":
-            placed = as_dict(client.market_order_buy(
-                client_order_id=client_order_id, product_id=order["product"],
-                quote_size=order["quote_size"],
-            ))
-        else:
-            placed = as_dict(client.market_order_sell(
-                client_order_id=client_order_id, product_id=order["product"],
-                base_size=order["base_size"],
-            ))
-    except Exception as exc:
-        current_app.logger.warning("Live trade order call failed: %s", type(exc).__name__)
-        stop(502, "Coinbase didn't answer, so the order may or may not have been placed. Check "
-             "today's orders on the live trading page or in Coinbase before trying again.")
-    if not placed.get("success"):
-        error = placed.get("error_response") or {}
-        reason = readable([
-            error.get("message") or error.get("new_order_failure_reason")
-            or error.get("preview_failure_reason") or error.get("error")
-            or placed.get("failure_reason") or "no reason given"
-        ])
-        stop(400, "Coinbase did not place the order: " + "; ".join(reason) + ". Nothing was ordered.")
-    order_id = (placed.get("success_response") or {}).get("order_id") or placed.get("order_id") or ""
-    if order_id:
-        with _lock:
-            _unseen.add(order_id)
+    # One order at a time: a second confirm waits here, then counts the first one.
+    with _placing:
+        # The limits or today's total may have changed since the preview.
+        within_limits(client, limits, order["product"], order["amount"])
+        client_order_id = PREFIX + uuid.uuid4().hex
+        try:
+            if order["side"] == "BUY":
+                placed = as_dict(client.market_order_buy(
+                    client_order_id=client_order_id, product_id=order["product"],
+                    quote_size=order["quote_size"],
+                ))
+            else:
+                placed = as_dict(client.market_order_sell(
+                    client_order_id=client_order_id, product_id=order["product"],
+                    base_size=order["base_size"],
+                ))
+        except Exception as exc:
+            current_app.logger.warning("Live trade order call failed: %s", type(exc).__name__)
+            stop(502, "Coinbase didn't answer, so the order may or may not have been placed. Check "
+                 "today's orders on the live trading page or in Coinbase before trying again.")
+        if not placed.get("success"):
+            error = placed.get("error_response") or {}
+            reason = readable([
+                error.get("message") or error.get("new_order_failure_reason")
+                or error.get("preview_failure_reason") or error.get("error")
+                or placed.get("failure_reason") or "no reason given"
+            ])
+            stop(400, "Coinbase did not place the order: " + "; ".join(reason) + ". Nothing was ordered.")
+        order_id = (placed.get("success_response") or {}).get("order_id") or placed.get("order_id") or ""
+        if order_id:
+            with _lock:
+                _unseen.add(order_id)
     details, counted = {}, False
     try:
         details = as_dict(client.get_order(order_id)).get("order") or {}

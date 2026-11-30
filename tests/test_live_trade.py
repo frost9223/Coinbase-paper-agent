@@ -4,6 +4,7 @@ import ast
 import base64
 import os
 import re
+import threading
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -131,6 +132,26 @@ class FakeCoinbase:
         self._call("get_order", order_id=order_id)
         return {"order": {"order_id": order_id, "status": "FILLED", "filled_size": "0.0027",
                           "average_filled_price": "2000.5", "total_fees": "0.0333"}}
+
+
+class RacingCoinbase(FakeCoinbase):
+    """Holds the first order call open until another request reads today's orders (or 1 second)."""
+
+    def __init__(self):
+        super().__init__()
+        self.placing = threading.Event()
+        self.listed_meanwhile = threading.Event()
+
+    def list_orders(self, **kwargs):
+        if self.placing.is_set():
+            self.listed_meanwhile.set()
+        return super().list_orders(**kwargs)
+
+    def market_order_buy(self, **kwargs):
+        if not self.placing.is_set():
+            self.placing.set()
+            self.listed_meanwhile.wait(1)
+        return super().market_order_buy(**kwargs)
 
 
 class LiveTrade(unittest.TestCase):
@@ -419,6 +440,39 @@ class LiveTrade(unittest.TestCase):
         with patch.dict(os.environ, {live_trade.SWITCH: "off"}):  # owner switched trading off
             self.assertEqual(self.post("/live-trade/confirm", {"token": token}).status_code, 404)
         self.assertEqual(self.orders_placed(), [])
+
+    def test_two_confirms_at_once_cannot_pass_the_daily_limit_together(self):
+        self.fake = RacingCoinbase()
+        self.fake.orders = [page_order("10")]  # $15 left of $25: one more $10 order fits, not two
+        tokens = [self.token(self.preview(amount="10")) for _ in range(2)]
+        codes = []
+
+        def confirm(token):
+            response = app.test_client().post(
+                "/live-trade/confirm", data={"token": token}, headers={**basic(PASSWORD), **SAME_ORIGIN})
+            codes.append(response.status_code)
+
+        threads = [threading.Thread(target=confirm, args=(token,)) for token in tokens]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(sorted(codes), [200, 400])
+        self.assertEqual(len(self.orders_placed()), 1)
+
+    def test_several_web_processes_switch_trading_off(self):
+        several = {"wsgi.multiprocess": True}
+        self.assertEqual(self.client.get("/live-trade", environ_overrides=several).status_code, 401)
+        response = self.client.get("/live-trade", headers=basic(PASSWORD), environ_overrides=several)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("WEB_CONCURRENCY", response.get_data(as_text=True))
+        for path, data in [("/live-trade/preview", {"product": "ETH-USD", "side": "BUY", "amount": "5"}),
+                           ("/live-trade/confirm", {"token": "x"})]:
+            response = self.client.post(path, data=data, headers={**basic(PASSWORD), **SAME_ORIGIN},
+                                        environ_overrides=several)
+            self.assertEqual(response.status_code, 503, path)
+            self.assertIn("Nothing was ordered", response.get_data(as_text=True))
+        self.assertEqual(self.fake.calls, [])
 
     def test_order_call_failure_says_the_outcome_is_unknown(self):
         token = self.token(self.preview())

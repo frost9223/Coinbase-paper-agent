@@ -122,7 +122,7 @@ python tests/smtp_smoke.py
 
 ## Release boundary
 
-The existing Render build command, Gunicorn target and health path are listed below. Apply migrations to an approved persistent account database before enabling hosted signups. The web process does not apply production migrations on startup. Before selling access, the remaining work includes provider-backed Stripe, SMTP and OpenAI acceptance, written market-data rights for the intended audience, customer terms, and an explicitly approved production billing implementation and deployment. Live trading remains confined to the separate terminal program.
+The existing Render build command, Gunicorn target and health path are listed below. Apply migrations to an approved persistent account database before enabling hosted signups. The web process does not apply production migrations on startup. Before selling access, the remaining work includes provider-backed Stripe, SMTP and OpenAI acceptance, written market-data rights for the intended audience, customer terms, and an explicitly approved production billing implementation and deployment. Live trading stays outside the product: the owner's terminal program and the owner-only `/live-trade` page are both off by default.
 
 ### Commercial market-data rights
 
@@ -174,6 +174,16 @@ python agent.py --live --product BTC-USD --usd 10
 3. Review the exact side, base quantity, limit price, estimated fees, warnings, and total returned by Coinbase. Copy the displayed approval phrase to submit that specific order before the next candle closes. Enter anything else to decline.
 
 Each live proposal is a spot immediate-or-cancel limit order, so it can fill partially or expire unfilled. The limit is set within 0.25% of the signal candle close, subject to product increments. Live sizing is capped at $100 in requested reference value per order. Buy size reserves 2% for fees and checks estimated commissions before submission. A sell uses the requested USD amount to calculate a base quantity and can sell from existing holdings in the key's portfolio. The agent has no live position tracker or daily spend limit. Coinbase's acceptance response records the order ID. The follow-up status supplies execution details.
+
+### Live trading page (owner only)
+
+`/live-trade` places live spot market orders from a phone. It shares no key or setting with paper trading or `/live-balances`, and it is a plain 404 unless `NORTH_LIVE_TRADING=on` and its key and password are set on the Render service.
+
+1. Create a separate **ECDSA** key with **Trade** permission and **Transfer** left off, and add the Render service's outbound IP addresses to its allowlist.
+2. On Render, set `COINBASE_LIVE_TRADE_API_KEY_NAME`, `COINBASE_LIVE_TRADE_API_PRIVATE_KEY`, `NORTH_LIVE_TRADE_PASSWORD` (16+ characters), your coins in `NORTH_LIVE_TRADE_PRODUCTS` (comma-separated, like `XXX-USD`), `NORTH_LIVE_TRADE_MAX_ORDER_USD` and `NORTH_LIVE_TRADE_MAX_DAY_USD`, then `NORTH_LIVE_TRADING=on`. There are no defaults: a missing or bad value keeps trading off and the page names the setting.
+3. Keep the service on one web process (`WEB_CONCURRENCY=1`). With more, the page refuses to trade.
+
+Every order shows Coinbase's preview first and is placed only when you confirm it. A preview works once and expires after two minutes, and orders are placed one at a time. The daily limit counts this page's orders since midnight Chicago time. Setting `NORTH_LIVE_TRADING=off` stops it at once.
 
 ## Recovery
 
