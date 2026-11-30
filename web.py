@@ -3,17 +3,21 @@ import time
 from functools import lru_cache
 from os import getenv
 
-from flask import Flask, g, jsonify, render_template_string, request, session, url_for
+from flask import (
+    Flask, g, jsonify, render_template_string, request, send_from_directory, session, url_for,
+)
 
 from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, signal
 from backtest import backtest
 from market import market
 from northsignal import install
 from northsignal import auth, identity
+from northsignal.live import live
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
 app.register_blueprint(market)
+app.register_blueprint(live)
 install(app)
 
 PAGE = """
@@ -497,6 +501,22 @@ PAGE = """
 @app.get("/health")
 def health():
     return "ok"
+
+
+def static_icon(name, mimetype):
+    return send_from_directory(app.static_folder, name, mimetype=mimetype, max_age=86400)
+
+
+# Browsers and iOS ask for these at the site root without looking at any page.
+@app.get("/favicon.ico")
+def favicon():
+    return static_icon("favicon.ico", "image/x-icon")
+
+
+@app.get("/apple-touch-icon.png")
+@app.get("/apple-touch-icon-precomposed.png")
+def apple_touch_icon():
+    return static_icon("apple-touch-icon.png", "image/png")
 
 
 @app.get("/paper")

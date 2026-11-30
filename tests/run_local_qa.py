@@ -63,6 +63,7 @@ def main():
         stages.extend([
             ("Loopback SMTP", [sys.executable, "tests/smtp_smoke.py"], {}),
             ("Browser", [sys.executable, "tests/browser_smoke.py"], {}),
+            ("Live check proof", [sys.executable, "tests/live_smoke_local.py"], {}),
         ])
         results = {}
         for label, command, extra in stages:
