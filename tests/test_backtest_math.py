@@ -83,5 +83,94 @@ class BacktestPageErrors(PlatformCase):
         self.assertNotEqual(response.status_code, 500)
 
 
+WARMUP_CLOSES = (100, 100, 100, 100, 110)
+
+
+def exit_bars(closes_after_entry):
+    """Warm-up (offsets 0-240) that signals BUY, then candle k at 300 + 60k.
+
+    Candle 0 opens at 100, so the entry fills at 100; later opens equal the
+    previous close. One flat candle is appended so a final signal can fill.
+    """
+    bars = [(BASE_T + 60 * i, Decimal(100), Decimal(c)) for i, c in enumerate(WARMUP_CLOSES)]
+    previous = Decimal(100)
+    closes = [Decimal(str(c)) for c in closes_after_entry]
+    for k, close in enumerate(closes):
+        bars.append((BASE_T + 300 + 60 * k, Decimal(100) if k == 0 else previous, close))
+        previous = close
+    bars.append((BASE_T + 300 + 60 * len(closes), previous, previous))
+    return tuple(bars)
+
+
+def run_exit(closes_after_entry, budget="100", **rules):
+    return simulate(exit_bars(closes_after_entry), BASE_T, budget=Decimal(budget), step=60, fast=2, slow=3,
+                    **{key: Decimal(str(value)) if key != "cooldown_minutes" else value
+                       for key, value in rules.items()})
+
+
+def rule_fills(result):
+    return [row for row in fill_rows(result) if row[1] == "SELL" and row[2] != "Crossover"]
+
+
+class ServerExitBoundaries(unittest.TestCase):
+    def test_entry_fills_at_100(self):
+        self.assertEqual(fill_rows(run_exit([120, 130]))[0], [300, "BUY", "Crossover", Decimal(100)])
+
+    def test_thresholds_fire_exactly_and_hold_just_short(self):
+        # fill_at: the trigger close is candle k (offset 300 + 60k); the exit fills at the next open.
+        for name, rules, fires, holds, fill_at in (
+            ("Stop loss", {"stop_loss": 5}, [95, 130, 140, 150], [95.01, 130, 140, 150], 360),
+            ("Take profit", {"take_profit": 10}, [110, 120, 130], [109.99, 109, 109.5], 360),
+            ("Trailing stop", {"trailing_stop": 3}, [110, 106.7, 120, 130], [110, 106.71, 120, 130], 420),
+        ):
+            with self.subTest(rule=name):
+                fired = rule_fills(run_exit(fires, **rules))
+                self.assertEqual([row[:3] for row in fired], [[fill_at, "SELL", name]])
+                self.assertEqual(rule_fills(run_exit(holds, **rules)), [])
+
+    def test_max_loss_blocks_exactly_at_the_limit(self):
+        # $503 at 100 buys exactly 5 units; selling them at 100 returns exactly $497, so cash
+        # is exactly 994: a 0.6% loss. At a 0.6% limit the next BUY is skipped; at 0.61% it fills.
+        closes = [104, 100, 95, 95, 105]
+        self.assertEqual(run_exit(closes, budget="503")["buys"], 2)
+        self.assertEqual(run_exit(closes, budget="503", max_loss_percent="0.6")["buys"], 1)
+        self.assertEqual(run_exit(closes, budget="503", max_loss_percent="0.61")["buys"], 2)
+
+    def test_max_loss_skips_the_next_buy_past_the_limit(self):
+        closes = [80, 70, 70, 70, 80]  # Sell at 80 leaves cash 895.2; then a fresh BUY signal.
+        self.assertEqual(run_exit(closes, budget="500")["buys"], 2)
+        self.assertEqual(run_exit(closes, budget="500", max_loss_percent=10)["buys"], 1)
+
+    def test_cooldown_boundary(self):
+        # The sell fills at offset 360. A BUY signal closing at 600 (+4 min) is skipped;
+        # one closing at 660 (+5 min) fills at 660.
+        self.assertEqual(run_exit([80, 70, 70, 70, 80])["buys"], 2)
+        blocked = run_exit([80, 70, 70, 70, 80], cooldown_minutes=5)
+        self.assertEqual(blocked["buys"], 1)
+        allowed = run_exit([80, 70, 70, 70, 70, 80], cooldown_minutes=5)
+        self.assertEqual(fill_rows(allowed)[-1][:2], [660, "BUY"])
+
+
+SERVER_RULES = {"stopLoss": "stop_loss", "takeProfit": "take_profit", "trailingStop": "trailing_stop"}
+
+
+class SharedExitPaths(unittest.TestCase):
+    def test_exit_paths_agree_with_shared_fixture(self):
+        paths = json.loads((FIXTURES / "exit_paths.json").read_text())
+        for name, path in paths.items():
+            if name.startswith("_"):
+                continue
+            with self.subTest(path=name):
+                result = run_exit(path["closes_after_entry"],
+                                  **{SERVER_RULES[key]: value for key, value in path["rules"].items()})
+                sells = [row for row in fill_rows(result) if row[1] == "SELL"]
+                exit = next(iter(sells), None)
+                # A crossover sell before the rule fires means the path is wrong, not the engine.
+                self.assertTrue(exit is None or exit[2] != "Crossover", f"crossover sell came first: {exit}")
+                actual = ({"trigger_index": (exit[0] - 360) // 60, "reason": exit[2]} if exit
+                          else {"trigger_index": None, "reason": None})
+                self.assertEqual(actual, path["expect"])
+
+
 if __name__ == "__main__":
     unittest.main()

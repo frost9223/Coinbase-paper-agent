@@ -1,0 +1,8 @@
+{
+  "_how": "Entry is $100 at price 100. closes_after_entry[k] is close k after the entry. trigger_index is the k whose close triggers the exit. Browser: the SELL trade's end is 360 + 60k. Server (warm-up closes 100,100,100,100,110; candle k at offset 300 + 60k): the rule's SELL fills at the next open, so k = (fill_offset - 360) / 60. Paths keep SMA(2) above SMA(3) before the trigger so no crossover sell gets there first.",
+  "stop_on_third":      {"rules": {"stopLoss": 5},                   "closes_after_entry": [112, 114, 94.9, 120],      "expect": {"trigger_index": 2, "reason": "Stop loss"}},
+  "take_profit_first":  {"rules": {"takeProfit": 8},                 "closes_after_entry": [108, 90],                  "expect": {"trigger_index": 0, "reason": "Take profit"}},
+  "trailing_after_run": {"rules": {"trailingStop": 4},               "closes_after_entry": [112, 116, 120, 115.2, 100], "expect": {"trigger_index": 3, "reason": "Trailing stop"}},
+  "never_triggers":     {"rules": {"stopLoss": 10},                  "closes_after_entry": [112, 114, 116],            "expect": {"trigger_index": null, "reason": null}},
+  "stop_wins_tie":      {"rules": {"stopLoss": 5, "trailingStop": 1}, "closes_after_entry": [95],                     "expect": {"trigger_index": 0, "reason": "Stop loss"}}
+}
