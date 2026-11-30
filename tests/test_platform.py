@@ -164,6 +164,26 @@ class PlatformTests(PlatformCase):
         for path in ("/order", "/live", "/trade"):
             self.assertEqual(self.c.post(path).status_code, 404)
 
+    def test_browser_icons_are_public_images_that_never_touch_the_session(self):
+        import struct
+
+        ico = self.c.get("/favicon.ico")
+        self.assertEqual(ico.status_code, 200)
+        self.assertIn(ico.mimetype, ("image/x-icon", "image/vnd.microsoft.icon"))
+        self.assertEqual(ico.data[:4], b"\x00\x00\x01\x00")
+        responses = [ico]
+        for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            icon = self.c.get(path)
+            self.assertEqual(icon.status_code, 200, path)
+            self.assertEqual(icon.mimetype, "image/png", path)
+            self.assertEqual(icon.data[:8], b"\x89PNG\r\n\x1a\n", path)
+            self.assertEqual(struct.unpack(">II", icon.data[16:24]), (180, 180), path)
+            responses.append(icon)
+        for response in responses:
+            self.assertNotIn("Set-Cookie", response.headers)
+            self.assertNotIn("Cookie", response.headers.get("Vary", ""))
+            response.close()
+
     def test_schema_is_repeatable(self):
         migrate(self.db)
         self.assertEqual(
