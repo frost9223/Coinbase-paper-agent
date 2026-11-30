@@ -1,0 +1,68 @@
+{
+  "_how": "Expected values come from an independent Fraction-based reference, not from backtest.simulate. Rules: the signal at close i is the sign change of SMA(fast) - SMA(slow) and needs more than `slow` consecutive one-minute candles; a signal fills at the next candle's open, adjusted by slippage; buy units = budget / (price * 1.006); sell proceeds = units * price * 0.994; equity = cash + units * close; drawdown is the largest peak-to-trough fall in equity, in percent; buy-and-hold spends the budget at the first open. Starting cash 1000. `t` is seconds after 1735689600. Fills are [offset, side, reason, price].",
+  "crossover_loss": {
+    "fast": 2, "slow": 3, "budget": "100",
+    "t":     [0, 60, 120, 180, 240, 300, 360, 420, 480, 540],
+    "open":  [100, 100, 100, 100, 100, 112, 121, 118, 88, 79],
+    "close": [100, 100, 100, 100, 110, 120, 120, 90, 80, 80],
+    "rules": {},
+    "expect": {"equity": "977.634194831014", "drawdown": "2.868308925195", "realized_pnl": "-22.365805168986",
+               "win_rate": "0E-12", "profit_factor": "0E-12", "hold_equity": "979.522862823062",
+               "hold_drawdown": "3.900916715428", "buys": 1, "sells": 1,
+               "fills": [[300, "BUY", "Crossover", "112"], [480, "SELL", "Crossover", "88"]]}
+  },
+  "crossover_loss_slippage_50bps": {
+    "fast": 2, "slow": 3, "budget": "100",
+    "t":     [0, 60, 120, 180, 240, 300, 360, 420, 480, 540],
+    "open":  [100, 100, 100, 100, 100, 112, 121, 118, 88, 79],
+    "close": [100, 100, 100, 100, 110, 120, 120, 90, 80, 80],
+    "rules": {"slippage_bps": "50"},
+    "expect": {"equity": "976.861715280457", "drawdown": "2.893936629441", "realized_pnl": "-23.138284719543",
+               "win_rate": "0E-12", "profit_factor": "0E-12", "hold_equity": "979.127226689614",
+               "hold_drawdown": "3.883770403145", "buys": 1, "sells": 1,
+               "fills": [[300, "BUY", "Crossover", "112.56"], [480, "SELL", "Crossover", "87.56"]]}
+  },
+  "win_loss_with_gap": {
+    "fast": 2, "slow": 3, "budget": "100",
+    "t":     [0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 780, 840, 900, 960, 1020, 1080, 1140, 1200],
+    "open":  [100, 100, 100, 100, 100, 105, 111, 121, 131, 124, 116, 109, 104, 104, 104, 104, 104, 113, 105, 97],
+    "close": [100, 100, 100, 100, 104, 110, 120, 130, 125, 115, 110, 104, 104, 104, 104, 104, 112, 106, 98, 96],
+    "rules": {},
+    "expect": {"equity": "993.975146173109", "drawdown": "2.843981335407", "realized_pnl": "-6.024853826891",
+               "win_rate": "50.000000000000", "profit_factor": "0.603190421012", "hold_equity": "995.427435387674",
+               "hold_drawdown": "3.283755070504", "buys": 2, "sells": 2,
+               "fills": [[300, "BUY", "Crossover", "105"], [600, "SELL", "Crossover", "116"],
+                         [1080, "BUY", "Crossover", "113"], [1200, "SELL", "Crossover", "97"]]}
+  },
+  "stop_loss_exit": {
+    "fast": 2, "slow": 3, "budget": "100",
+    "t":     [0, 60, 120, 180, 240, 300, 360, 420, 480, 540],
+    "open":  [100, 100, 100, 100, 100, 130, 121, 125, 127, 128],
+    "close": [100, 100, 100, 100, 110, 120, 125, 127, 128, 129],
+    "rules": {"stop_loss": "5"},
+    "expect": {"equity": "991.966661569047", "drawdown": "0.824285058878", "realized_pnl": "-8.033338430953",
+               "win_rate": "0E-12", "profit_factor": "0E-12", "hold_equity": "1028.230616302187",
+               "hold_drawdown": "0.059642147117", "buys": 1, "sells": 1,
+               "fills": [[300, "BUY", "Crossover", "130"], [360, "SELL", "Stop loss", "121"]]}
+  },
+  "no_signal_within_slow_after_gap": {
+    "fast": 2, "slow": 3, "budget": "100",
+    "t":     [0, 60, 120, 180, 240, 360, 420, 480, 540, 600],
+    "open":  [100, 100, 100, 100, 100, 100, 100, 100, 110, 120],
+    "close": [100, 100, 100, 100, 100, 100, 100, 110, 120, 130],
+    "rules": {},
+    "expect": {"equity": "1000.000000000000", "drawdown": "0E-12", "realized_pnl": "0E-12",
+               "win_rate": null, "profit_factor": null, "hold_equity": "1029.224652087475",
+               "hold_drawdown": "0.059642147117", "buys": 0, "sells": 0, "fills": []}
+  },
+  "warm_up_candles_never_trade": {
+    "fast": 2, "slow": 3, "budget": "100", "start": 300,
+    "t":     [0, 60, 120, 180, 240, 300, 360, 420, 480],
+    "open":  [100, 100, 100, 100, 100, 104, 113, 116, 118],
+    "close": [100, 100, 100, 100, 110, 112, 115, 117, 119],
+    "rules": {},
+    "expect": {"equity": "1000.000000000000", "drawdown": "0E-12", "realized_pnl": "0E-12",
+               "win_rate": null, "profit_factor": null, "hold_equity": "1013.740633124331",
+               "hold_drawdown": "0E-12", "buys": 0, "sells": 0, "fills": []}
+  }
+}
