@@ -6,5 +6,5 @@
 <script src="{{ url_for('static',filename='research-chart.js') }}" defer></script></head>
 <body>{% include "_nav.html" %}
 <main id="content">{% block body %}{% endblock %}</main>
-<footer><strong>North Signal AI Analytics</strong><span>Educational simulation. Historical results do not predict future returns.</span></footer>
+<footer>{% block footer %}<strong>North Signal AI Analytics</strong><span>Educational simulation. Historical results do not predict future returns.</span>{% endblock %}</footer>
 </body></html>

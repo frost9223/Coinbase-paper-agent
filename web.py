@@ -13,11 +13,13 @@ from market import market
 from northsignal import install
 from northsignal import auth, identity
 from northsignal.live import live
+from northsignal.live_trade import live_trade
 
 app = Flask(__name__)
 app.register_blueprint(backtest)
 app.register_blueprint(market)
 app.register_blueprint(live)
+app.register_blueprint(live_trade)
 install(app)
 
 PAGE = """
