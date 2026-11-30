@@ -1,0 +1,37 @@
+name: Live paper-flow check
+# Runs the guest paper-trading flow in a phone-size browser against the deployed
+# site. Manual dispatch only. It never signs in, needs no secret and writes
+# nothing to the site's database: trades live in the headless browser's storage.
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site to check
+        required: false
+        default: https://coinbase-paper-agent.onrender.com
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Paper flow on the live site
+        env:
+          SITE: ${{ inputs.site }}
+        run: python tests/live_smoke.py "$SITE"
+      - name: Keep the failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-smoke-failure
+          path: live-smoke-failure.png
+          if-no-files-found: ignore
