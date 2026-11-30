@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}Live balances · North Signal{% endblock %}
+{% block body %}<div class="page-head">
+<h1>Live balances</h1>
+<p>Read-only view of your real Coinbase account. Nothing on this page can trade or move money, and it is separate from paper trading.</p>
+</div>
+{% if message %}<p role="alert">{{ message }}</p>
+{% elif rows %}<table>
+<thead><tr><th scope="col">Asset</th><th scope="col">Available</th><th scope="col">On hold</th></tr></thead>
+<tbody>{% for row in rows %}<tr><th scope="row">{{ row.currency }}</th><td>{{ row.available }}</td><td>{{ row.hold }}</td></tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No balances found on this key's portfolio.</p>{% endif %}
+{% endblock %}

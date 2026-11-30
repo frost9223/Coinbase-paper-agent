@@ -40,7 +40,8 @@ All four slices are merged. Hosted migrations stay a separate owner decision. Ro
 
 ## Boundaries (owner-set 2026-11-29)
 These add to the rules above and never loosen them.
-- Paper trading only. Paper and live code paths stay separate: no shared keys, config, or a switch that turns one into the other. No live Coinbase keys in the repo, Render, or CI.
+- Paper trading only. Paper and live code paths stay separate: no shared keys, config, or a switch that turns one into the other. No live Coinbase keys in the repo or CI.
+- Exception (owner-approved 2026-11-30): one View-only live key may be set on the Render service as `COINBASE_LIVE_API_KEY_NAME` and `COINBASE_LIVE_API_PRIVATE_KEY`, read only by `northsignal/live.py` for the password-gated `/live-balances` page. That module lists balances and nothing else: it refuses keys that can trade or transfer, imports no paper code, and no paper code reads it. Any trading, transfer or second live key needs new owner approval.
 - The owner chooses investments, amounts, and limits. Do not pick assets, set position sizes, or change risk limits on the owner's behalf.
 - Keep everything private. Do not make the repo, Render service, Supabase project, or any dashboard public, and do not share links or grant outside access.
 - Do not delete data. No dropping or truncating tables, deleting rows, deleting branches, or force-pushing. Disposable test accounts may be lost; beta or real user data may not.
