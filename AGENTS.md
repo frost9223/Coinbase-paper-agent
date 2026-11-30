@@ -19,7 +19,12 @@ Continue the existing Flask paper-trading and analytics platform. Do not rebuild
   - Both workflows run only by manual dispatch. Re-run them after any change; nothing runs automatically on push or merge.
 
 ## Current milestone
-Roadmap step 2 is complete in code: slices 1–4 merged (PR #11 f156b19, #12 7da9dea, #13 d28e750, #14 ff9c65d on 2026-11-29). Open owner decisions: the $99/year Apple Developer membership and turning Apple on (see `docs/phase-3d-apple.md`), and applying hosted migrations.
+Roadmap step 2 (identity, route protection, entitlements), approved by the owner on 2026-11-28 in four slices, each a draft PR with all identity flags off:
+1. Route protection and entitlements: merged (PR #11, f156b19) and live. One access level per endpoint in `northsignal/access.py`, enforced before each view; undeclared endpoints are refused. No change to who can reach what.
+2. One session for both sign-in methods: merged (PR #12, 7da9dea) and live. Refresh every two minutes while the paper page is visible, an eight-hour absolute cap, strict revocation at refresh, unified sign-out. See `docs/phase-3b-session.md`.
+3. Sign-up through Supabase, unlinking and account recovery: merged (PR #13, d28e750) and live. A verified Supabase sign-in can create an account or reclaim an unverified, unpaid one; unlink needs a password session. No migration. See `docs/phase-3c-signup-unlink.md`.
+4. Apple Sign In: merged (PR #14, ff9c65d) and live with the Apple switch off; no Apple account, credential or spend. Hidden-email rules are pinned by tests, and the owner's Apple, Supabase and mail-sender setup is a runbook. The $99/year membership and turning it on are the owner's decision. See `docs/phase-3d-apple.md`.
+All four slices are merged. Hosted migrations stay a separate owner decision. Roadmap step 3 (product validation) began on the owner's go-ahead on 2026-11-29.
 
 Roadmap step 3 (product validation), approved by the owner on 2026-11-29. Design: `docs/superpowers/specs/2026-11-29-step-3-product-validation-design.md`. Plan: `docs/superpowers/plans/2026-11-29-step-3-product-validation.md`. Five slices, each a draft PR stacked on the one before:
 1. 3a Backtests: draft PR #15 (`step-3a-backtests`). `simulate()` matches hand-worked fixtures in `tests/fixtures/backtest_cases.json` to 12 decimal places.
@@ -37,9 +42,35 @@ Pacing (owner, 2026-11-29): slices run back to back while clean. Stop and wait f
 - Use the existing runner's sanitized environment, synthetic market data, mocked external providers and temporary databases. Do not inherit provider secrets.
 - Record exact test outcomes, skips and errors; never treat a skip as a pass.
 - Fix regressions without removing features or weakening tests.
+- After a deploy, run the `Live paper-flow check` workflow (manual dispatch; default site is the Render URL). It runs `tests/live_smoke.py` in guest mode: no sign-in, no secret, nothing written to the site's database. `tests/live_smoke_local.py` proves the check passes on a healthy app and fails when prices are down, and runs in Platform checks and local QA.
 - Keep identity and Apple flags off by default.
 - Do not apply hosted migrations.
 - Work on a named feature branch, never directly on main. Open pull requests as drafts.
+
+## Boundaries (owner-set 2026-11-29)
+These add to the rules above and never loosen them.
+- Paper trading only. Paper and live code paths stay separate: no shared keys, config, or a switch that turns one into the other. No live Coinbase keys in the repo or CI.
+- Exception (owner-approved 2026-11-30): one View-only live key may be set on the Render service as `COINBASE_LIVE_API_KEY_NAME` and `COINBASE_LIVE_API_PRIVATE_KEY`, read only by `northsignal/live.py` for the password-gated `/live-balances` page. That module lists balances and nothing else: it refuses keys that can trade or transfer, imports no paper code, and no paper code reads it. Any trading, transfer or second live key needs new owner approval.
+- The owner chooses investments, amounts, and limits. Do not pick assets, set position sizes, or change risk limits on the owner's behalf.
+- Keep everything private. Do not make the repo, Render service, Supabase project, or any dashboard public, and do not share links or grant outside access.
+- Do not delete data. No dropping or truncating tables, deleting rows, deleting branches, or force-pushing. Disposable test accounts may be lost; beta or real user data may not.
+- Do not echo, log, or paste `DATABASE_URL`, keys, or passwords, including in PR descriptions and reports.
+
+## How to work
+- Build the smallest polished version that does the whole job. No speculative features.
+- Trace problems through the actual Actions run, Render logs, or Supabase logs, and cite the line that shows the cause.
+- After any change, test the main interaction: load `/paper`, sign in, and run a paper trade end to end.
+- "Continue" means resume from the last verified step. "Done" means move to the next step.
+- Ask only when the answer would change the result; otherwise choose, proceed, and note the choice.
+
+## Acceptance for the current goal (approved by the owner 2026-11-29)
+A step is done only when every item has linked evidence (PR, Actions run, deployed URL, or doc).
+- Step 3, product validation: the main paper-trading flow runs end to end on https://coinbase-paper-agent.onrender.com/paper; its automated tests pass in GitHub Actions; at least three outside users have tried it and their feedback is written down.
+- Step 4, commercial readiness: pricing and plan tiers defined; terms, privacy, and a visible "Paper trading only — not financial advice" disclaimer live; signup or waitlist writes to Supabase; a landing page explains the product.
+- The goal criteria above don't complete roadmap step 4 on their own. Payment acceptance and market-data licensing stay open owner decisions and must be settled before step 5 (private beta).
+
+## Reporting
+End every session with three lists: Verified (what was tested and the link or log), Open (unresolved items with the next concrete action), and Needs owner (exact link, exact button or field, and what the owner should see afterward; assume an iPhone). Include the working URL for anything deployed.
 
 ## Launch roadmap
 1. Branch integration and baseline regression testing.
