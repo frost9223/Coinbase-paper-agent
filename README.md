@@ -36,12 +36,26 @@ Register, then open the newest `.eml` file in `instance/mailbox/` using your edi
 | `/backtest` | Original configurable historical backtest and fills CSV | Public |
 | `/analytics` | One-minute return volatility, close-to-close price change, peak-to-trough drawdown, candle coverage and chart | Public synthetic demo, Premium Coinbase history |
 | `/strategy-lab` | SMA 5/20, 8/30, 12/40 and buy-and-hold over the same window | Public synthetic demo, Premium Coinbase history |
-| `/pricing` | Free and Premium plans and optional test checkout | Public |
+| `/pricing` | Free and Premium plans, plan comparison, pricing questions, optional test checkout and the early-access list | Public |
+| `/terms`, `/privacy` | Terms of Use and Privacy Policy | Public |
+| `/feedback` | Tester feedback form, saved to Supabase | Public |
+| `/waitlist` | Early-access sign-up (POST from the home and pricing pages), saved to Supabase | Public |
+| `/robots.txt` | Keeps crawlers off the price feeds; every page also sends `noindex` during the private beta | Public |
 | `/register`, `/login`, `/account` | Email/password authentication and subscription access | Accounts require a signing key and migrated database |
 | `/forgot-password`, `/reset-password` | Request and redeem an emailed recovery code | Requires configured account email |
 | `/health` | Original web-service health check | Public |
 
 **Existing portfolios.** The previous root dashboard is at `/paper`. Keep the same browser and exact site origin to access its IndexedDB database `coinbase-paper`, version 1, object store `portfolios`. The simulator also supports optional Supabase cloud storage. This is not yet unified with platform accounts; do not treat the two sign-ins as one identity. To move to a new domain or device, export the JSON backup on the original site and use the simulator's review-and-replace flow on the new one.
+
+## Early access, feedback and legal pages
+
+Every page except the owner-only live pages shows a **Paper trading only — not financial advice** notice and links to `/terms`, `/privacy` and `/feedback`. The effective date of both legal pages is `LEGAL_EFFECTIVE` in `northsignal/research.py`; change it with any material edit. The pages are plain-language drafts: have them reviewed before selling subscriptions.
+
+`northsignal/intake.py` saves early-access sign-ups and tester feedback to Supabase. Both forms post to this server, which checks the fields, ignores posts from other sites, catches bots with a hidden field, allows five submissions per client address per form every ten minutes, and sends one insert to `SUPABASE_URL/rest/v1/...` with `SUPABASE_PUBLISHABLE_KEY` (the same two settings `/paper` uses). Neither form reads the session or the account database. A repeat sign-up gets the same answer as a new one, so the form never reveals who is on the list. Without the two settings, or during a Supabase outage, the forms say they are offline and the feedback form keeps the message for another try.
+
+Apply `supabase/migrations/20261201235000_add_waitlist_and_feedback.sql` to the Supabase project once. It adds `public.waitlist` and `public.feedback`. The publishable key can insert rows with the form's own columns and nothing else: it can't read, change or delete them, and a trigger refuses more than 20 new rows a minute per table (PostgREST answers HTTP 429). `tests/test_supabase_intake_policies.py` proves these rules on a disposable PostgreSQL. Read the rows in the Supabase dashboard under **Table Editor**.
+
+Pages send `X-Robots-Tag: noindex, nofollow` and a matching meta tag, so the private beta stays out of search results while still giving link previews (description, Open Graph tags and `static/og-card.png`). Remove `ROBOTS` in `northsignal/__init__.py` and the meta tag in `templates/_head.html` when the site is ready to be indexed.
 
 ## Research and accounts
 

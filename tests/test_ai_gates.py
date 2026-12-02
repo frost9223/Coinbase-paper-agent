@@ -78,6 +78,27 @@ class AiGateTests(PlatformCase):
                 self.assertIn(b"Your metrics are available below.", response.data)
                 self.assertIn(b"Reading this window", response.data)
 
+    def test_whitespace_only_answer_falls_back_instead_of_rendering_empty(self):
+        self.preview()
+        app.config.update(AI_ON)
+        for text in (" ", "\n\n", " \t\n "):
+            with self.subTest(text=repr(text)):
+                with patch("northsignal.ai.requests.post") as provider:
+                    provider.return_value.json.return_value = completed(text)
+                    response = self.explain()
+                self.assertEqual(response.status_code, 503)
+                self.assertIn(b"Your metrics are available below.", response.data)
+                self.assertNotIn(b"AI-generated explanation", response.data)
+        # A real answer next to a blank part still shows, unchanged.
+        with patch("northsignal.ai.requests.post") as provider:
+            provider.return_value.json.return_value = {"status": "completed", "output": [{
+                "type": "message",
+                "content": [{"type": "output_text", "text": "  "},
+                            {"type": "output_text", "text": "Synthetic BTC observations."}]}]}
+            response = self.explain()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"<p>Synthetic BTC observations.</p>", response.data)
+
     def test_long_answer_is_capped(self):
         self.preview()
         app.config.update(AI_ON)

@@ -10,8 +10,11 @@ import sqlalchemy as sa
 from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import access, account_mail, auth, billing, identity, research, private_db, proxy
+from . import access, account_mail, auth, billing, identity, intake, research, private_db, proxy
 from .db import accounts, migrate
+
+# The private beta stays out of search results until the market-data license and launch are settled.
+ROBOTS = "noindex, nofollow"
 
 
 def install(app):
@@ -73,7 +76,7 @@ def install(app):
     app.extensions["north_db"] = engine
     account_mail.install(app)
     proxy.install(app, os.environ.get("NORTH_TRUSTED_PROXY_HOPS", ""))
-    for blueprint in (auth.pages, billing.pages, research.pages):
+    for blueprint in (auth.pages, billing.pages, research.pages, intake.pages):
         app.register_blueprint(blueprint)
 
     @app.before_request
@@ -116,9 +119,18 @@ def install(app):
     # Runs after load_account, so the gate sees the signed-in account.
     access.install(app)
 
+    def absolute_url(path):
+        """Full address for link previews. Hosted pages are served over HTTPS."""
+        origin = app.config["PUBLIC_ORIGIN"].rstrip("/")
+        if not origin:
+            scheme = "https" if app.config["SESSION_COOKIE_SECURE"] else "http"
+            origin = f"{scheme}://{request.host}"
+        return origin + path
+
     @app.context_processor
     def platform_context():
         return dict(
+            absolute_url=absolute_url,
             monthly=f"${Decimal(cents) / 100:,.2f}",
             csrf=auth.csrf_token,
             mail_enabled=account_mail.configured(),
@@ -137,15 +149,22 @@ def install(app):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Robots-Tag"] = ROBOTS
         if response.mimetype == "text/html":
             response.headers["Cache-Control"] = "private, no-store"
-        if request.blueprint in {"account", "billing", "research"}:
+        if request.blueprint in {"account", "billing", "research", "intake"}:
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; "
                 "base-uri 'none'; frame-ancestors 'none'; "
                 "form-action 'self' https://checkout.stripe.com https://billing.stripe.com"
             )
         return response
+
+    @app.errorhandler(404)
+    def not_found(error):
+        # One page for every missing address, including switched-off features, so none stands out.
+        g.setdefault("account", None)
+        return render_template("not_found.html"), 404
 
     @app.errorhandler(sa.exc.OperationalError)
     def unavailable(error):

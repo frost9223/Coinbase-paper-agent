@@ -1,0 +1,45 @@
+{% extends "base.html" %}{% block title %}Privacy Policy · North Signal{% endblock %}
+{% set page_description = "What North Signal collects, why, and the choices you have. No ads, no trackers, and your paper portfolio stays in your browser unless you sync it." %}
+{% block body %}
+<article class="legal">
+<div class="page-head"><p class="eyebrow">Legal</p><h1>Privacy Policy</h1><p>Effective {{ legal_effective }}</p></div>
+<p>This policy explains what North Signal collects, why, and the choices you have. The short version: the simulator works without an account, your paper portfolio stays in your browser unless you choose to sync it, and we don’t sell personal information or run ads.</p>
+
+<h2 id="collect">What we collect</h2>
+<ul>
+<li><strong>Guest paper portfolios.</strong> Your simulated balances, trades and settings are stored in your browser on this device and aren’t sent to our servers. To fetch prices, our server only receives the trading pair and chart settings you choose. Backups you download stay on your device.</li>
+<li><strong>Cloud saving (optional).</strong> If you use <em>Sign in to save across devices</em> on the paper trading page, Supabase emails you a sign-in link and stores your email address, an account ID and the paper portfolios you save.</li>
+<li><strong>North Signal account (optional).</strong> If you create an account, we store your email address, a one-way hash of your password (never the password itself), whether your email is verified, your plan and access dates, and limited security counters such as sign-in attempt limits. If paid checkout is turned on, Stripe processes payments and we store the Stripe customer and checkout IDs, never your card details.</li>
+<li><strong>Early-access list.</strong> Your email address, the plan you’re interested in, the page you joined from, and the time.</li>
+<li><strong>Feedback.</strong> Your message, any rating or email address you choose to add, the part of the site it’s about, and the time.</li>
+<li><strong>Server logs.</strong> Our hosting provider records standard request logs, including IP address, browser type, the page requested and the time. We use them to run and secure the Service. To limit repeated sign-ins and form submissions, we also briefly keep IP addresses in server memory, or a keyed hash of them in our database.</li>
+<li><strong>AI explanations (Premium, when turned on).</strong> Only the computed statistics of a synthetic sample report are sent to OpenAI. No personal information, trade history or account details are sent.</li>
+</ul>
+
+<h2 id="cookies">Cookies and browser storage</h2>
+<p>We set a session cookie when you sign in or use account features, plus a small cookie that remembers when you’ve signed out. The simulator keeps your portfolios, settings and display choices in your browser’s storage. We don’t use advertising or analytics cookies, and there are no third-party trackers.</p>
+<p>The paper trading page loads Supabase’s sign-in library from jsDelivr, a content delivery network, which receives your IP address and browser details when your browser downloads it.</p>
+
+<h2 id="use">How we use information</h2>
+<p>We use information to run the simulator and your account, sync the portfolios you choose to save, send sign-in links and verification and recovery codes, respond to feedback and early-access sign-ups, prevent abuse, and improve the Service. We don’t sell or rent personal information, and we don’t use it for advertising.</p>
+
+<h2 id="providers">Service providers</h2>
+<p>We rely on Render (hosting), Supabase (database and sign-in) and jsDelivr (script delivery). When the related features are turned on, we also use MailerSend (account emails), Stripe (payments) and OpenAI (explanations of synthetic sample data). Our server requests public market data from Coinbase; your personal information isn’t included in those requests. Your information may be processed in the United States.</p>
+
+<h2 id="retention">How long we keep it</h2>
+<p>We keep account information while your account is open. We keep early-access and feedback entries until they’re no longer needed for the beta, or until you ask us to delete them. Server logs are kept for the period our hosting provider retains them.</p>
+
+<h2 id="choices">Your choices</h2>
+<p>You can use the simulator without an account, and you can export or clear your browser portfolio at any time. To ask us to access, correct or delete information we hold about you, send a request through the <a href="{{ url_for('intake.feedback', page='other') }}">feedback page</a> and include the email address you used. We’ll confirm the request with that address before acting on it.</p>
+
+<h2 id="security">Security</h2>
+<p>We use HTTPS, store only password hashes, limit sign-in attempts, and restrict database access with row-level rules. No system is perfectly secure, so please don’t send passwords, private keys or account numbers in feedback.</p>
+
+<h2 id="children">Children</h2>
+<p>North Signal isn’t intended for anyone under 18, and we don’t knowingly collect their information.</p>
+
+<h2 id="changes">Changes</h2>
+<p>When we update this policy, we’ll change the effective date above and note material changes on the site.</p>
+<p class="muted">See also the <a href="{{ url_for('research.terms') }}">Terms of Use</a>.</p>
+</article>
+{% endblock %}

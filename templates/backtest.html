@@ -2,7 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Historical backtest · Coinbase Paper Trading</title>
+<title>Historical backtest · North Signal</title>
+{% set page_title = "Historical backtest · North Signal" %}
+{% set page_description = "Replay historical Coinbase candles and compare a moving-average strategy with buying and holding. Simulated results only." %}
+{% include "_head.html" %}
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 2rem 1rem; background: #0e1523; color: #eff5ff;
@@ -35,6 +38,7 @@
   h1 { font-size: 1.75rem; margin-block: 1rem .5rem; }
 </style>
 {% include "_nav.html" %}
+{% include "_disclaimer.html" %}
 <main id="content">
   <a href="{{ url_for('dashboard') }}">Paper trading dashboard</a>
   <h1>Historical backtest</h1>
@@ -279,4 +283,5 @@
     <p>Earlier candles initialize the averages. The window uses candles that closed at least one minute ago to allow time for publication. These settings apply only to this replay.</p>
   </details>
 </main>
+<footer class="ns-footer"><span><strong>North Signal</strong> · Paper trading only — not financial advice. Simulated results don’t predict future returns.</span>{% include "_legal_links.html" %}</footer>
 </html>

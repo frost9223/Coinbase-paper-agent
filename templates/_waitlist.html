@@ -1,0 +1,18 @@
+{#- Early-access sign-up. Include inside {% with waitlist_source="home" %} or "pricing". -#}
+{%- set waitlist_status = request.args.get("waitlist", "") -%}
+<section class="band early-access" id="early-access" aria-labelledby="early-access-heading">
+ <div><p class="eyebrow">Early access</p><h2 id="early-access-heading">Get early access to Premium</h2>
+ <p>Premium research isn’t on sale yet. Join the list and we’ll email you when early access opens. Paper trading stays free.</p></div>
+ <div>
+ {% if waitlist_status == "joined" %}<p class="notice-ok" role="status">You’re on the early-access list. Thanks for joining.</p>
+ {% elif waitlist_status in waitlist_messages %}<p class="alert" role="alert">{{ waitlist_messages[waitlist_status] }}</p>{% endif %}
+ <form class="panel waitlist-form" method="post" action="{{ url_for('intake.waitlist') }}">
+  <input type="hidden" name="source" value="{{ waitlist_source }}">
+  <label>Email<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+  <label>Most interested in<select name="plan"><option value="unsure">Not sure yet</option><option value="free">Free paper trading</option><option value="premium">Premium research</option></select></label>
+  <div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
+  <button>Join the list</button>
+ </form>
+ <small class="muted">We’ll only use your email for North Signal early-access updates. <a href="{{ url_for('research.privacy') }}">Privacy Policy</a></small>
+ </div>
+</section>

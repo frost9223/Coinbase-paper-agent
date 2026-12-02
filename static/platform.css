@@ -464,6 +464,171 @@ footer {
 footer strong {
   color: #d6e5f4;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.hp {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.8rem, 2vw, 1.4rem);
+}
+.steps h3 {
+  margin: 0.8rem 0 0.5rem;
+  font-size: 1.2rem;
+}
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: #163b38;
+  border: 1px solid #346357;
+  color: var(--mint);
+  font: 600 0.9rem/1 var(--mono);
+}
+.early-access {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: clamp(1rem, 3vw, 2.5rem);
+  align-items: start;
+}
+.early-access h2 + p {
+  margin-top: 0.8rem;
+}
+.waitlist-form,
+.intake-form {
+  display: grid;
+  gap: 0.9rem;
+  margin-bottom: 0.7rem;
+}
+.waitlist-form {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: end;
+}
+.waitlist-form button {
+  justify-self: start;
+}
+.waitlist-form label,
+.intake-form label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  font-weight: 650;
+  min-width: 0;
+}
+.intake-form {
+  max-width: 42rem;
+}
+.intake-form label small,
+.rating legend small {
+  font-weight: 400;
+}
+.intake-form button {
+  justify-self: start;
+}
+textarea {
+  border: 1px solid #526780;
+  border-radius: 0.45rem;
+  background: #111c2b;
+  color: #edf4ff;
+  font: inherit;
+  padding: 0.62rem 0.75rem;
+  width: 100%;
+  resize: vertical;
+}
+.rating {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid #526780;
+  border-radius: 0.6rem;
+  min-width: 0;
+}
+.rating legend {
+  font-size: 0.88rem;
+  font-weight: 650;
+  padding: 0 0.3rem;
+}
+.intake-form .rating label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font: 600 0.95rem/1.2 var(--mono);
+  cursor: pointer;
+}
+.rating input {
+  width: auto;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.notice-ok {
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  color: #d4f7e8;
+  background: #163b38;
+  border: 1px solid #346357;
+  margin: 0 0 1rem;
+}
+.compare th[scope="row"] {
+  white-space: normal;
+  font-weight: 500;
+  min-width: 13rem;
+}
+.compare td {
+  text-align: center;
+  width: 7.5rem;
+}
+.compare thead th:not(:first-child) {
+  text-align: center;
+}
+.legal {
+  max-width: 48rem;
+}
+.legal > h2 {
+  font-size: 1.3rem;
+  margin: 1.8rem 0 0.6rem;
+}
+.legal > p,
+.legal li {
+  max-width: 75ch;
+}
+.legal > p + p {
+  margin-top: 0.8rem;
+}
+.legal ul {
+  padding-left: 1.2rem;
+  margin: 0.4rem 0 0;
+}
+.legal li {
+  color: var(--muted);
+  margin-bottom: 0.7rem;
+}
+.legal li strong,
+.legal p strong {
+  color: #e4eefb;
+}
 @media (max-width: 48rem) {
   .hero,
   .research-grid,
@@ -494,6 +659,14 @@ footer strong {
   }
   .band {
     padding: 1.6rem 0;
+  }
+  .steps,
+  .early-access,
+  .waitlist-form {
+    grid-template-columns: 1fr;
+  }
+  .compare th[scope="row"] {
+    min-width: 10rem;
   }
 }
 @media (max-width: 25rem) {

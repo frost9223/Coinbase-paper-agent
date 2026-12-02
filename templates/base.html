@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0e1523">
 <title>{% block title %}North Signal AI Analytics{% endblock %}</title>
+{% set page_title = self.title() %}{% include "_head.html" %}
 <link rel="stylesheet" href="{{ url_for('static',filename='platform.css') }}">
 <script src="{{ url_for('static',filename='research-chart.js') }}" defer></script></head>
-<body>{% include "_nav.html" %}
+<body>{% include "_nav.html" %}{% block disclaimer %}{% include "_disclaimer.html" %}{% endblock %}
 <main id="content">{% block body %}{% endblock %}</main>
-<footer>{% block footer %}<strong>North Signal AI Analytics</strong><span>Educational simulation. Historical results do not predict future returns.</span>{% endblock %}</footer>
+<footer>{% block footer %}<strong>North Signal AI Analytics</strong><span>Educational simulation. Historical results do not predict future returns.</span>{% include "_legal_links.html" %}{% endblock %}</footer>
 </body></html>

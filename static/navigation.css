@@ -97,6 +97,53 @@
   outline: 3px solid #a9d3ff;
   outline-offset: 2px;
 }
+.ns-disclaimer {
+  box-sizing: border-box;
+  max-width: 77rem;
+  margin: -0.85rem auto 1.4rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid #785d36;
+  border-radius: 0.55rem;
+  background: #2f2719;
+  color: #f2e2c0;
+  font:
+    0.84rem/1.45 "Instrument Sans",
+    system-ui,
+    sans-serif;
+}
+.ns-disclaimer strong {
+  color: #ffdfad;
+}
+.ns-disclaimer a,
+.ns-legal a {
+  color: #a9d3ff;
+  font-weight: 600;
+}
+.ns-legal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.1rem;
+}
+.ns-footer {
+  box-sizing: border-box;
+  max-width: 77rem;
+  margin: 3rem auto 0;
+  padding: 1.4rem 0 1.8rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.2rem;
+  border-top: 1px solid #34445d;
+  color: #acbdd1;
+  font:
+    0.84rem/1.45 "Instrument Sans",
+    system-ui,
+    sans-serif;
+}
+.ns-footer strong {
+  color: #d6e5f4;
+}
 @media (max-width: 54rem) {
   .ns-nav {
     gap: 0.65rem;

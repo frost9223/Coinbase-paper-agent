@@ -78,7 +78,7 @@ def main():
             server.shutdown()
     good = outcomes["prices work"]
     assert good and all(result == "PASS" for _, result in good), "the check failed on a healthy site"
-    assert len(good) == 10, f"expected 10 steps, saw {len(good)}"
+    assert len(good) == 11, f"expected 11 steps, saw {len(good)}"
     bad = dict(outcomes["prices down"])
     failed = [name for name, result in bad.items() if result == "FAIL"]
     assert failed == ["Paper check reads the live price and draws the chart"], failed

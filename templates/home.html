@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% set page_description = "Practice crypto trading with simulated money on live BTC and ETH prices, then replay strategies and compare results. Paper trading only — not financial advice." %}
 {% block body %}
 <section class="hero">
  <div><p class="eyebrow"><span class="signal-dot"></span> Crypto research workspace</p>
  <h1>A research desk for <em>paper trading.</em></h1>
- <p class="intro">Practice on BTC and ETH, replay historical strategies, and see how fees and drawdowns shape the result.</p>
+ <p class="intro">Practice on live BTC and ETH prices with simulated money, replay historical strategies, and see how fees and drawdowns shape the result. No real money, ever.</p>
  <div class="actions"><a class="button" href="{{ url_for('dashboard') }}">Open paper trading <span aria-hidden="true">→</span></a>
  <a class="button secondary" href="{{ url_for('research.lab') }}">Explore Strategy Lab</a></div></div>
  <article class="panel terminal"><div class="card-top"><h2>Market replay</h2><span class="tag">Synthetic demo</span></div>
@@ -11,9 +12,18 @@
  <div class="strip"><div><small>Window</small><strong>{{ report.count }} min</strong></div><div><small>Price change</small><strong>{{ "%+.2f"|format(report.change) }}%</strong></div><div><small>Max drawdown</small><strong>{{ "%.2f"|format(report.drawdown) }}%</strong></div></div>
  <a class="text-link" href="{{ url_for('research.metrics') }}">Inspect this dataset →</a></article>
 </section>
-<section class="band"><div class="section-title"><h2>Choose your workspace</h2><a class="text-link" href="{{ url_for('research.pricing') }}">View pricing →</a></div>{% include "_plans.html" %}</section>
+<section class="band" aria-labelledby="how-heading"><div class="section-title"><h2 id="how-heading">How it works</h2><a class="text-link" href="{{ url_for('dashboard') }}">Start a paper trade →</a></div>
+<ol class="steps">
+ <li class="panel"><span class="step-number" aria-hidden="true">1</span><h3>Start with $1,000</h3><p>BTC-USD and ETH-USD each get their own paper portfolio with simulated cash. There’s nothing to fund or connect, and no account is needed.</p></li>
+ <li class="panel"><span class="step-number" aria-hidden="true">2</span><h3>Trade at market prices</h3><p>Paper orders fill at the latest completed Coinbase candle with a simulated 0.6% fee. Add limit orders, stop losses, take profits or a moving-average strategy.</p></li>
+ <li class="panel"><span class="step-number" aria-hidden="true">3</span><h3>Review and replay</h3><p>Track P/L and drawdown, export your trades to CSV, and replay strategies on historical candles in the backtester and Strategy Lab.</p></li>
+</ol></section>
+<section class="band"><div class="section-title"><h2>Choose your workspace</h2><a class="text-link" href="{{ url_for('research.pricing') }}">Compare plans →</a></div>{% include "_plans.html" %}</section>
+{% with waitlist_source="home" %}{% include "_waitlist.html" %}{% endwith %}
 <section class="band faq"><h2>Frequently asked questions</h2>
-<details open><summary>Where is my paper portfolio saved?</summary><p>Each pair starts with $1,000 of simulated cash. Your balances, trades and settings stay in this browser on this site. Export a JSON backup from Paper trading to move them to another device.</p></details>
+<details open><summary>Does North Signal trade real money?</summary><p>No. Every order, fill, balance and P/L figure is simulated. The simulator never places real orders, never connects to your exchange account and never holds money.</p></details>
+<details><summary>Is anything here financial advice?</summary><p>No. North Signal is an educational paper-trading tool. Signals, backtests and analytics are illustrations, not recommendations, and simulated results don’t predict real returns. See the <a href="{{ url_for('research.terms') }}">Terms of Use</a>.</p></details>
+<details><summary>Where is my paper portfolio saved?</summary><p>Each pair starts with $1,000 of simulated cash. Your balances, trades and settings stay in this browser on this site. Export a JSON backup from Paper trading to move them to another device.</p></details>
 <details><summary>How does Strategy Lab compare strategies?</summary><p>Three moving-average strategies and a buy-and-hold benchmark share the same candles, starting balance, order budget and fee assumptions. You can also open the original backtester to adjust your own settings.</p></details>
 <details><summary>Are these results real earnings?</summary><p>All fills and balances are simulated. The sample workspace uses synthetic candles. Coinbase research uses historical public data. Prices, liquidity and execution in a real market can differ.</p></details>
 </section>{% endblock %}

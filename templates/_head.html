@@ -1,0 +1,17 @@
+{#- Shared head tags: description, link previews and the private-beta noindex.
+    Pages may set page_title and page_description before this is included. -#}
+{%- set share_description = page_description|default("North Signal is a paper-trading simulator and research workspace for BTC and ETH.", true) -%}
+{%- set share_title = page_title|default("North Signal", true) -%}
+<meta name="description" content="{{ share_description }}">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0e1523">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="North Signal">
+<meta property="og:title" content="{{ share_title }}">
+<meta property="og:description" content="{{ share_description }}">
+<meta property="og:url" content="{{ absolute_url(request.path) }}">
+<meta property="og:image" content="{{ absolute_url(url_for('static', filename='og-card.png')) }}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="North Signal: paper trading with live crypto prices and simulated fills">
+<meta name="twitter:card" content="summary_large_image">

@@ -27,7 +27,10 @@ PAGE = """
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coinbase Paper Trading</title>
+<title>Paper trading · North Signal</title>
+{% set page_title = "Paper trading · North Signal" %}
+{% set page_description = "Paper trade BTC-USD and ETH-USD with $1,000 of simulated cash per pair, live Coinbase prices and simulated fills. Paper trading only — not financial advice." %}
+{% include "_head.html" %}
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 1.5rem 1rem; background: #0e1523; color: #eff5ff;
@@ -106,11 +109,17 @@ PAGE = """
   }
   li { margin-bottom: .5rem; }
   button:disabled { opacity: .6; }
+  .feedback-link { font-weight: 650; }
+  .start-here { margin: 1rem 0; border-color: #4f7aa3; }
+  .start-here ol { margin: .4rem 0 .8rem; padding-left: 1.3rem; }
+  .start-here p { margin: 0 0 .8rem; }
 </style>
 {% include "_nav.html" %}
+{% include "_disclaimer.html" %}
 <main id="content">
   <header>
-    <h1>Coinbase Paper Trading</h1>
+    <h1>Paper trading</h1>
+    <a class="feedback-link" href="{{ url_for('intake.feedback', page='paper') }}">Share feedback</a>
   </header>
   <nav class="jump-nav" aria-label="Dashboard sections">
     <a href="#trade-panel">Trade</a>
@@ -122,6 +131,16 @@ PAGE = """
     <a href="{{ backtest_url }}">Historical backtest</a>
   </nav>
   <p>Each pair starts with $1,000 in simulated cash. <span id="paper-storage-note">Guest portfolios are saved in this browser.</span></p>
+  <section id="start-here" class="panel start-here" aria-labelledby="start-heading" hidden>
+    <h2 id="start-heading">Start here</h2>
+    <ol>
+      <li><strong>Check a price.</strong> Choose BTC-USD or ETH-USD, then select Run paper check.</li>
+      <li><strong>Place a paper trade.</strong> Enter a dollar amount and select Paper Buy. Sell 25% to 100% of it later with Paper Sell.</li>
+      <li><strong>Watch the results.</strong> Simulated cash, P/L, trades and closed positions update as you go. No real money is involved.</li>
+    </ol>
+    <p>Tried it? <a href="{{ url_for('intake.feedback', page='paper') }}">Tell us how it went</a>. It takes a minute.</p>
+    <button type="button" class="secondary" data-start-dismiss>Got it</button>
+  </section>
   {% if account %}
   <details id="paper-account" class="panel" data-url="{{ account.url }}" data-key="{{ account.key }}">
     <summary>Sign in to save across devices</summary>
@@ -491,6 +510,8 @@ PAGE = """
   </div>
   </div>
 </main>
+<footer class="ns-footer"><span><strong>North Signal</strong> · Paper trading only — not financial advice. Simulated results don’t predict future returns.</span>{% include "_legal_links.html" %}</footer>
+<script defer src="{{ url_for('static', filename='start-here.js', v='1') }}"></script>
 {% if account %}
 <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"
         integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ"
@@ -519,6 +540,20 @@ def favicon():
 @app.get("/apple-touch-icon-precomposed.png")
 def apple_touch_icon():
     return static_icon("apple-touch-icon.png", "image/png")
+
+
+# Pages carry noindex during the private beta, so crawlers may read them; the price feeds
+# behind them call Coinbase, so crawlers stay off those.
+ROBOTS_TXT = """User-agent: *
+Disallow: /signal/
+Disallow: /quote/
+Disallow: /market/
+"""
+
+
+@app.get("/robots.txt")
+def robots_txt():
+    return ROBOTS_TXT, 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=86400"}
 
 
 @app.get("/paper")

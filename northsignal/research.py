@@ -8,6 +8,8 @@ from .auth import is_premium, require_csrf
 from .db import reserve
 
 pages = Blueprint("research", __name__)
+# Shown on both legal pages. Change it whenever either page changes materially.
+LEGAL_EFFECTIVE = "December 1, 2026"
 
 
 @pages.get("/")
@@ -19,6 +21,16 @@ def home():
 @pages.get("/pricing")
 def pricing():
     return render_template("pricing.html")
+
+
+@pages.get("/terms")
+def terms():
+    return render_template("terms.html", legal_effective=LEGAL_EFFECTIVE)
+
+
+@pages.get("/privacy")
+def privacy():
+    return render_template("privacy.html", legal_effective=LEGAL_EFFECTIVE)
 
 
 def workspace(lab=False, explanation=False):

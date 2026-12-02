@@ -1,3 +1,32 @@
 {% extends "base.html" %}{% block title %}Pricing · North Signal{% endblock %}
+{% set page_description = "Free paper trading on live BTC and ETH prices, plus a Premium plan for research on historical Coinbase data. Paper trading only — not financial advice." %}
 {% block body %}<div class="page-head"><p class="eyebrow">Membership</p><h1>Pricing</h1><p>Start with the free simulator. Premium adds historical market research and strategy comparisons.</p></div>
-{% include "_plans.html" %}{% endblock %}
+{% include "_plans.html" %}
+<section class="band" aria-labelledby="compare-heading"><div class="section-title"><h2 id="compare-heading">Compare plans</h2></div>
+<div class="panel table-wrap"><table class="compare"><caption class="sr-only">What each plan includes</caption>
+<thead><tr><th scope="col">Feature</th><th scope="col">Free</th><th scope="col">Premium</th></tr></thead>
+<tbody>
+{% for feature, premium_only in [
+  ("Paper portfolios for BTC-USD and ETH-USD", false),
+  ("Manual, limit and strategy paper orders", false),
+  ("Stop loss, take profit and trailing stop", false),
+  ("JSON backups and CSV exports", false),
+  ("Historical backtests", false),
+  ("Analytics and Strategy Lab on synthetic sample data", false),
+  ("Analytics and Strategy Lab on historical Coinbase candles", true),
+  ("AI explanations of sample reports, when turned on", true),
+] %}
+<tr><th scope="row">{{ feature }}</th>
+<td>{% if premium_only %}<span aria-hidden="true">—</span><span class="sr-only">Not included</span>{% else %}<span aria-hidden="true">✓</span><span class="sr-only">Included</span>{% endif %}</td>
+<td><span aria-hidden="true">✓</span><span class="sr-only">Included</span></td></tr>
+{% endfor %}
+<tr><th scope="row">Price</th><td>$0</td><td>{{ monthly }} / month</td></tr>
+</tbody></table></div></section>
+<section class="band faq"><h2>Pricing questions</h2>
+<details open><summary>Can I buy Premium today?</summary><p>{% if billing_enabled %}Only as a test. Checkout runs in Stripe’s sandbox with test payments, so no real money is charged.{% else %}Not yet. The {{ monthly }} founding price is set, but subscriptions aren’t on sale. Join the early-access list below and we’ll email you when they open.{% endif %}</p></details>
+<details><summary>Does Premium trade for me or give trading advice?</summary><p>No. Premium adds research tools: analytics on historical Coinbase candles, side-by-side strategy comparisons and AI explanations of sample data. Everything stays paper trading only, and nothing is a recommendation.</p></details>
+<details><summary>Do I need an account for paper trading?</summary><p>No. The free simulator works without an account and saves your portfolio in this browser. You can sign in on the paper trading page to save it across devices.</p></details>
+<details><summary>How will cancelling work?</summary><p>When subscriptions open, you’ll be able to cancel at any time from your account page.</p></details>
+</section>
+{% with waitlist_source="pricing" %}{% include "_waitlist.html" %}{% endwith %}
+{% endblock %}

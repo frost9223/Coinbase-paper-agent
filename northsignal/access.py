@@ -21,6 +21,11 @@ RULES = {
     # Public pages, simulator and price feeds
     "research.home": ANYONE,
     "research.pricing": ANYONE,
+    "research.terms": ANYONE,
+    "research.privacy": ANYONE,
+    "intake.waitlist": ANYONE,  # same-origin form; saves to Supabase, never the session
+    "intake.feedback": ANYONE,  # same
+    "robots_txt": ANYONE,
     "research.metrics": ANYONE,  # Coinbase data inside needs Premium (checked in the view)
     "research.lab": ANYONE,  # same
     "dashboard": ANYONE,
@@ -64,7 +69,8 @@ RULES = {
 # Endpoints that never read the session cookie.
 SESSIONLESS = {
     "billing.webhook", "live.balances", "live_trade.trade_page", "live_trade.preview",
-    "live_trade.confirm", "static", "health", "favicon", "apple_touch_icon",
+    "live_trade.confirm", "static", "health", "favicon", "apple_touch_icon", "robots_txt",
+    "intake.waitlist", "intake.feedback",
 }
 
 

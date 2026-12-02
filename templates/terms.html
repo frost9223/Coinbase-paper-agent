@@ -1,0 +1,49 @@
+{% extends "base.html" %}{% block title %}Terms of Use · North Signal{% endblock %}
+{% set page_description = "The terms for using North Signal, an educational paper-trading simulator. Paper trading only — not financial advice." %}
+{% block body %}
+<article class="legal">
+<div class="page-head"><p class="eyebrow">Legal</p><h1>Terms of Use</h1><p>Effective {{ legal_effective }}</p></div>
+<p>These terms cover your use of North Signal, a paper-trading simulator and research workspace (the “Service”). By using the Service you agree to them. If you don’t agree, please don’t use the Service.</p>
+
+<h2 id="paper-only">1. Paper trading only</h2>
+<p>North Signal is an educational simulator. Every order, fill, balance, profit and loss shown on the Service is simulated. The Service doesn’t place orders on any exchange for you, doesn’t hold or move your money or crypto assets, and has no access to your exchange accounts.</p>
+
+<h2 id="not-advice">2. Not financial advice</h2>
+<p>Nothing on the Service is investment, financial, legal or tax advice, or a recommendation to buy, sell or hold any asset. North Signal isn’t a broker, dealer, exchange or investment adviser. Strategy signals, backtests, analytics and AI-generated explanations are illustrations for learning.</p>
+<p>Simulated and historical results don’t predict future returns. Real trading involves fees, slippage, delays and the risk of losing money, which the simulator may not reflect. Make your own decisions, and talk to a licensed professional if you need advice.</p>
+
+<h2 id="market-data">3. Market data</h2>
+<p>Prices come from Coinbase’s public market data and may be delayed, incomplete or wrong. Sample workspaces use synthetic data and are labeled as such. North Signal isn’t affiliated with, endorsed by or sponsored by Coinbase. Coinbase is a trademark of its owner.</p>
+
+<h2 id="your-data">4. Your portfolios and backups</h2>
+<p>Guest paper portfolios are stored in your browser. Clearing site data, switching browsers or using private browsing can erase them. Use <strong>Portfolio backup</strong> on the paper trading page to keep a copy. Optional cloud saving is provided as is.</p>
+
+<h2 id="accounts">5. Accounts</h2>
+<p>Keep your sign-in details secure and tell us about any unauthorized use. You’re responsible for activity under your account. We may suspend or close accounts that misuse the Service.</p>
+
+<h2 id="acceptable-use">6. Acceptable use</h2>
+<p>Don’t misuse the Service. For example, don’t try to access other people’s data or accounts, probe or disrupt the Service or its security, overload it with automated requests, or copy, resell or redistribute its data or content.</p>
+
+<h2 id="premium">7. Premium and payments</h2>
+<p>Premium research access isn’t on sale yet. If paid plans open, the price, billing period and how to cancel will be shown before you pay.</p>
+
+<h2 id="feedback">8. Early access and feedback</h2>
+<p>If you join the early-access list, we may email you about early access. If you send feedback or ideas, you allow us to use them to improve the Service without any obligation to you. Don’t include passwords, private keys or account numbers in anything you send.</p>
+
+<h2 id="availability">9. Availability and changes</h2>
+<p>The Service is in development. Features can change, pause or stop, and the Service may sometimes be unavailable.</p>
+
+<h2 id="warranty">10. No warranties</h2>
+<p>To the extent the law allows, the Service is provided “as is” and “as available,” without warranties of any kind, including warranties of accuracy, availability, fitness for a particular purpose and non-infringement.</p>
+
+<h2 id="liability">11. Limitation of liability</h2>
+<p>To the extent the law allows, North Signal and its operators aren’t liable for any indirect, incidental, special, consequential or punitive damages, or for trading or investment losses, lost profits or lost data, arising from your use of the Service. Our total liability for any claim is limited to the amount you paid us for the Service in the 12 months before the claim.</p>
+
+<h2 id="changes">12. Changes to these terms</h2>
+<p>We may update these terms. When we do, we’ll change the effective date above, and we’ll give notice on the site for material changes. Continuing to use the Service means you accept the updated terms.</p>
+
+<h2 id="contact">13. Contact</h2>
+<p>Questions about these terms? Send them through the <a href="{{ url_for('intake.feedback', page='other') }}">feedback page</a>.</p>
+<p class="muted">See also the <a href="{{ url_for('research.privacy') }}">Privacy Policy</a>.</p>
+</article>
+{% endblock %}

@@ -4,6 +4,7 @@ import unittest
 
 import psycopg
 
+import test_supabase_intake_policies as intake_policies
 import test_supabase_policies as policies
 
 
@@ -14,8 +15,11 @@ class PolicyTestCleanup(unittest.TestCase):
         with psycopg.connect(url, autocommit=True) as conn:
             before = conn.execute("select rolname from pg_roles where rolname in ('anon', 'authenticated')").fetchall()
             self.assertEqual(before, [], "anon/authenticated already exist; the private DB suite would fail")
-            result = unittest.TextTestRunner(verbosity=0).run(
-                unittest.defaultTestLoader.loadTestsFromTestCase(policies.SupabasePolicyTests))
+            suites = unittest.TestSuite(
+                unittest.defaultTestLoader.loadTestsFromTestCase(case)
+                for case in (policies.SupabasePolicyTests, intake_policies.IntakePolicyTests)
+            )
+            result = unittest.TextTestRunner(verbosity=0).run(suites)
             self.assertTrue(result.wasSuccessful())
             roles = conn.execute("select rolname from pg_roles where rolname in ('anon', 'authenticated')").fetchall()
             databases = conn.execute("select datname from pg_database where datname like 'north_policy_%'").fetchall()

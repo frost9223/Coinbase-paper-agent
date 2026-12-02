@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block title %}Feedback · North Signal{% endblock %}
+{% set page_description = "Tell the North Signal team what worked, what got in the way and what's missing." %}
+{% block body %}
+<div class="page-head"><p class="eyebrow">Tester feedback</p><h1>Tell us how it went</h1>
+<p>What worked, what got in the way, and what’s missing? Your notes go straight to the North Signal team and shape what gets built next.</p></div>
+{% if sent %}
+<section class="panel notes intake-done" role="status" aria-labelledby="sent-heading"><h2 id="sent-heading">Thanks. Your feedback was sent.</h2>
+<p>We read every message. If you left an email address, we may reply.</p>
+<div class="actions"><a class="button" href="{{ url_for('dashboard') }}">Back to paper trading</a><a class="button secondary" href="{{ url_for('.feedback', page=form.page) }}">Send more feedback</a></div></section>
+{% else %}
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<form class="panel intake-form" method="post" action="{{ url_for('.feedback') }}">
+  <label>Which part of North Signal?<select name="page">{% for key, label in topics %}<option value="{{ key }}" {% if form.page == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <fieldset class="rating"><legend>How was it? <small>Optional. 1 is frustrating, 5 is great.</small></legend>
+    {% for value in ratings %}<label><input type="radio" name="rating" value="{{ value }}" {% if form.rating == value %}checked{% endif %}>{{ value }}</label>{% endfor %}
+  </fieldset>
+  <label>What worked, what didn’t, what’s missing?<textarea name="message" rows="6" maxlength="2000" required>{{ form.message }}</textarea></label>
+  <label>Email <small>Optional, if you’d like a reply</small><input type="email" name="email" autocomplete="email" maxlength="254" value="{{ form.email }}"></label>
+  <div class="hp" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
+  <button>Send feedback</button>
+  <small>Please don’t include passwords, private keys or account numbers. See the <a href="{{ url_for('research.privacy') }}">Privacy Policy</a>.</small>
+</form>
+{% endif %}
+{% endblock %}

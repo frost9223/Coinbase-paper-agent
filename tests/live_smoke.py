@@ -2,8 +2,9 @@
 
     python tests/live_smoke.py https://coinbase-paper-agent.onrender.com
 
-It opens /paper in a phone-size browser, checks a price, buys, sells, queues and
-cancels a limit order, exports a backup and reloads. Everything it trades is
+It opens /paper in a phone-size browser, confirms the paper-only disclaimer and the
+legal pages, checks a price, buys, sells, queues and cancels a limit order, exports a
+backup and reloads. Everything it trades is
 simulated and lives in that browser's own storage, so it never signs in, never
 needs a secret and never writes to the site's database. The only load it adds is
 the few price requests the page makes itself.
@@ -125,6 +126,13 @@ def run(origin, patience, executable, screenshot):
                 buy = page.get_by_role("button", name="Paper Buy", exact=True)
                 expect(buy).to_be_enabled()
                 expect(page.locator("#paper-storage-note")).to_contain_text("saved in this browser")
+            with report.step("Terms, privacy and the paper-only disclaimer are live"):
+                expect(page.locator(".ns-disclaimer")).to_contain_text(
+                    "Paper trading only — not financial advice.")
+                for path, heading in (("/terms", "Terms of Use"), ("/privacy", "Privacy Policy")):
+                    response = request.get(origin + path, timeout=20000)
+                    assert response.ok, f"{path} answered HTTP {response.status}"
+                    assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
             with report.step("Paper check reads the live price and draws the chart"):
                 page.get_by_role("button", name="Run paper check", exact=True).click()
                 status = page.locator("#status")

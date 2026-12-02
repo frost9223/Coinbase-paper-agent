@@ -1360,7 +1360,8 @@ class ProxyTests(unittest.TestCase):
 class AccessTests(PlatformCase):
     """Every endpoint has one declared level, and each level holds for each kind of visitor."""
 
-    PUBLIC_PAGES = ("/", "/pricing", "/paper", "/health", "/analytics", "/strategy-lab", "/login")
+    PUBLIC_PAGES = ("/", "/pricing", "/paper", "/health", "/analytics", "/strategy-lab", "/login",
+                    "/terms", "/privacy", "/feedback", "/robots.txt")
 
     def test_every_endpoint_declares_exactly_one_known_level(self):
         from northsignal import access

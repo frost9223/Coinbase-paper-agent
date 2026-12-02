@@ -36,7 +36,8 @@ def explain(report):
         for part in payload.get("output", [])
         if part.get("type") == "message"
         for item in part.get("content", [])
-        if item.get("type") == "output_text" and item.get("text")
+        # A whitespace-only part would render as an empty explanation.
+        if item.get("type") == "output_text" and isinstance(item.get("text"), str) and item["text"].strip()
     ]
     if not paragraphs:
         raise ValueError("No explanation returned")

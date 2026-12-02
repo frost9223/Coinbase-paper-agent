@@ -182,6 +182,9 @@ def run(tmp):
                     "/reset-password",
                     "/paper",
                     "/backtest",
+                    "/terms",
+                    "/privacy",
+                    "/feedback",
                 ):
                     assert page.goto(origin + path).ok
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
@@ -190,6 +193,46 @@ def run(tmp):
                     )
                     if path == "/" and width == 1440 and os.getenv("NORTH_SCREENSHOT"):
                         page.screenshot(path=os.environ["NORTH_SCREENSHOT"])
+                    expect(page.locator(".ns-disclaimer")).to_contain_text("Paper trading only — not financial advice.")
+
+            # Waitlist and feedback forms on a phone. The Supabase insert is stubbed, so nothing leaves
+            # this machine; the stub records exactly what the server would have sent.
+            saved = []
+
+            def fake_store(table, row):
+                saved.append((table, row))
+                return "saved"
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            with patch("northsignal.intake.store", side_effect=fake_store):
+                page.goto(origin + "/")
+                signup = page.locator("#early-access form")
+                signup.get_by_label("Email").fill("Browser@Example.com")
+                signup.get_by_label("Most interested in").select_option("premium")
+                signup.get_by_role("button", name="Join the list").click()
+                expect(page.locator("#early-access [role=status]")).to_contain_text("on the early-access list")
+                page.goto(origin + "/paper")
+                start = page.locator("#start-here")
+                expect(start).to_be_visible()
+                start.get_by_role("link", name="Tell us how it went").click()
+                expect(page.get_by_label("Which part of North Signal?")).to_have_value("paper")
+                page.get_by_label("5", exact=True).check()
+                page.get_by_label("What worked, what didn’t, what’s missing?").fill("Clear flow on a phone.")
+                page.get_by_role("button", name="Send feedback").click()
+                expect(page.get_by_role("heading", name="Thanks. Your feedback was sent.")).to_be_visible()
+            assert saved == [
+                ("waitlist", {"email": "browser@example.com", "plan": "premium", "source": "home"}),
+                ("feedback", {"rating": 5, "message": "Clear flow on a phone.", "email": None, "page": "paper"}),
+            ], saved
+            page.goto(origin + "/paper")
+            page.locator("#start-here").get_by_role("button", name="Got it").click()
+            expect(page.locator("#start-here")).to_be_hidden()
+            page.reload()
+            expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
+            expect(page.locator("#start-here")).to_be_hidden()
+            assert page.goto(origin + "/no-such-page").status == 404
+            expect(page.get_by_role("heading", name="Page not found")).to_be_visible()
+            page.set_viewport_size({"width": 1440, "height": 900})
             # Exercise the actual server-side backtest and CSV download without Coinbase.
             from northsignal import analytics
 
@@ -233,7 +276,8 @@ def run(tmp):
         thread.join()
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
-        "account isolation, offline backtest CSV, strategy filters, chart controls and three viewport widths."
+        "account isolation, waitlist and feedback forms, first-visit guide, 404 page, offline backtest CSV, "
+        "strategy filters, chart controls and three viewport widths."
     )
 
 
