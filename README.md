@@ -111,36 +111,41 @@ Register `POST /billing/webhook` in the test environment for `checkout.session.c
 
 ## Verification
 
-Use a current Node.js 22 or 24 LTS release to run the paper-engine tests. The
-local QA runner uses the same command, and the Platform checks workflow runs it
-on both versions.
+Use the project's Python virtual environment, a current Node.js 22 or 24 LTS
+release, and OpenSSL. Install the test dependencies and Chromium, then run local QA.
+
+```sh
+python -m pip install -r requirements-render.txt playwright aiosmtpd==1.4.6
+python -m playwright install chromium
+python tests/run_local_qa.py
+```
+
+The runner uses temporary test data and a disposable browser profile. It leaves
+provider credentials out of the test environment. If a compatible Chromium is
+already installed, skip the Chromium install and run
+`python tests/run_local_qa.py --browser-executable /path/to/chromium`.
+
+With the default command, exit code `2` means all selected stages passed and
+PostgreSQL was skipped. To include PostgreSQL, start a disposable PostgreSQL 16
+instance bound only to `127.0.0.1:5432` with the database and test credentials
+from Platform checks, then run `python tests/run_local_qa.py --postgres`.
+Exit code `0` means all stages passed. Exit code `1` means a stage failed or
+was blocked. [Platform checks fixture](.github/workflows/platform-tests.yml)
+
+To run a check on its own, choose the relevant command.
 
 ```sh
 node --test tests/paper_regression.mjs
-```
-
-```sh
 python -m unittest discover -s tests -v
-```
-
-The suite creates temporary SQLite databases. With `NORTH_TEST_PG_URL` pointing at a disposable loopback PostgreSQL instance, the same checks run in isolated per-test schemas. They cover migrations, calculations, comparable strategy results, paid-feature access, password/session handling, CSRF, concurrent quotas, checkout validation, signed Stripe events, retries, revocation and AI failure handling. Additional checks cover the populated account migration, single-use codes, recovery responses, worker retries, concurrent redemption and old-session invalidation. Provider tests use fixtures. The included GitHub Actions workflow runs database and browser checks on manual dispatch only during Phase 1, after confirming available included minutes and no charges.
-
-For browser checks in a disposable profile:
-
-```sh
-python -m pip install playwright
-python -m playwright install chromium
 python tests/browser_smoke.py
+python tests/smtp_smoke.py
 ```
+
+The Platform checks workflow runs the paper-engine tests on both Node.js 22 and 24. The Python suite creates temporary SQLite databases. With `NORTH_TEST_PG_URL` pointing at a disposable loopback PostgreSQL instance, the same checks run in isolated per-test schemas. They cover migrations, calculations, comparable strategy results, paid-feature access, password/session handling, CSRF, concurrent quotas, checkout validation, signed Stripe events, retries, revocation and AI failure handling. Additional checks cover the populated account migration, single-use codes, recovery responses, worker retries, concurrent redemption and old-session invalidation. Provider tests use fixtures. The included GitHub Actions workflow runs database and browser checks on manual dispatch only during Phase 1, after confirming available included minutes and no charges.
 
 Set `BROWSER_EXECUTABLE` to use an existing compatible Chromium binary. To verify an upgrade, set `NORTH_LEGACY_PROJECT` to an unpacked copy of the original repository revision. The test first creates a portfolio in the original app, then switches the same origin to this build, compares exports, exercises fills and settings, and restores the original JSON. It also registers and verifies a test account, resets its password through the local inbox, checks an old browser session, and tests report controls and layout at 320, 390 and 1440 pixels.
 
-The optional SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate. It requires OpenSSL and the test dependency `aiosmtpd`.
-
-```sh
-python -m pip install aiosmtpd==1.4.6
-python tests/smtp_smoke.py
-```
+The SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate.
 
 ## Release boundary
 
