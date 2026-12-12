@@ -4,10 +4,9 @@
 
 It opens /paper in a phone-size browser, confirms the paper-only disclaimer and the
 legal pages, checks a price, buys, sells, queues and cancels a limit order, exports a
-backup and reloads. Everything it trades is
-simulated and lives in that browser's own storage, so it never signs in, never
-needs a secret and never writes to the site's database. The only load it adds is
-the few price requests the page makes itself.
+backup, reloads and opens the feedback form without submitting it. Everything it
+trades is simulated and lives in that browser's own storage, so it never signs in,
+never needs a secret and never writes to the site's database.
 """
 
 import argparse
@@ -176,6 +175,15 @@ def run(origin, patience, executable, screenshot):
                 expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
                 expect(page.locator("#cash")).to_have_text(before)
                 expect(page.locator("#history li")).to_have_count(2)
+            with report.step("Paper trading guide opens the tester feedback form"):
+                guide = page.locator("#start-here")
+                guide.get_by_role("link", name="Tell us how it went", exact=True).click()
+                expect(page.get_by_role("heading", name="Tell us how it went", level=1)).to_be_visible()
+                feedback_url = urllib.parse.urlsplit(page.url)
+                form_location = f"{feedback_url.scheme}://{feedback_url.netloc}{feedback_url.path}"
+                assert form_location == origin + "/feedback", f"feedback link opened {form_location}"
+                expect(page.get_by_label("Which part of North Signal?")).to_have_value("paper")
+                expect(page.get_by_label("What worked, what didn’t, what’s missing?")).to_be_visible()
             with report.step("No page errors and no HTTP 5xx during the run"):
                 assert not problems, "; ".join(problems[:5])
         except StepFailed:

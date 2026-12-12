@@ -1,4 +1,4 @@
-"""Prove tests/live_smoke.py can pass and can fail, using this app and synthetic prices.
+"""Exercise the live smoke check with synthetic prices and a feedback topic regression.
 
 Run it where Playwright is installed: python tests/live_smoke_local.py
 The live check itself needs no stub; this only keeps it from rotting unseen.
@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from threading import Thread
 from urllib.error import URLError
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -61,6 +62,7 @@ def main():
         import live_smoke
         import market
         import web
+        from northsignal import intake
         from northsignal.db import migrate
 
         migrate(web.app.extensions["north_db"])
@@ -68,21 +70,30 @@ def main():
         server, origin = serve(web.app)
         try:
             outcomes = {}
-            for label, fake in (("prices work", synthetic_prices), ("prices down", prices_down)):
+            topics = intake.TOPIC_KEYS
+            for label, fake, feedback_topics in (
+                ("prices work", synthetic_prices, topics),
+                ("prices down", prices_down, topics),
+                ("wrong feedback topic", synthetic_prices, topics - {"paper"}),
+            ):
                 for module in (agent, backtest, market, web):
                     module.public = fake
-                report = live_smoke.run(origin, 20, executable, None)
+                with patch.object(intake, "TOPIC_KEYS", feedback_topics):
+                    report = live_smoke.run(origin, 20, executable, None)
                 print(report.text(origin))
                 outcomes[label] = [row[:2] for row in report.rows]
         finally:
             server.shutdown()
     good = outcomes["prices work"]
     assert good and all(result == "PASS" for _, result in good), "the check failed on a healthy site"
-    assert len(good) == 11, f"expected 11 steps, saw {len(good)}"
-    bad = dict(outcomes["prices down"])
-    failed = [name for name, result in bad.items() if result == "FAIL"]
-    assert failed == ["Paper check reads the live price and draws the chart"], failed
-    print("\nlive_smoke passes on a healthy site and fails at the price check when prices are down.")
+    assert len(good) == 12, f"expected 12 steps, saw {len(good)}"
+    for label, expected_step in (
+        ("prices down", "Paper check reads the live price and draws the chart"),
+        ("wrong feedback topic", "Paper trading guide opens the tester feedback form"),
+    ):
+        failed = [name for name, result in outcomes[label] if result == "FAIL"]
+        assert failed == [expected_step], (label, failed)
+    print("\nThe live check passes on a healthy site and catches price outages and incorrect feedback topics.")
 
 
 if __name__ == "__main__":
