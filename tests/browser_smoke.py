@@ -88,11 +88,15 @@ def run(tmp):
                 ]
                 route.fulfill(json=describe_candles(candles, end, minutes))
 
-            page.route("**/market/**", chart)
-            page.route("**/quote/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD")))
-            page.route(
-                "**/signal/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD"))
-            )
+            def mock_market_data(trading_page):
+                def price(route):
+                    route.fulfill(json=dict(end=end, price="100", side="HOLD"))
+
+                trading_page.route("**/market/**", chart)
+                trading_page.route("**/quote/**", price)
+                trading_page.route("**/signal/**", price)
+
+            mock_market_data(page)
 
             # A real trade, exit rules and queued order are saved by the original app at its original URL.
             page.goto(origin + ("/" if original else "/paper"))
@@ -166,6 +170,29 @@ def run(tmp):
             page.get_by_label("Password", exact=True).fill("replacement test passphrase")
             page.get_by_role("button", name="Sign in", exact=True).click()
             expect(page.get_by_text("Email verified.", exact=True)).to_be_visible()
+
+            # Carry over the sign-in cookies while keeping the original browser's portfolio isolated.
+            signed_in = browser.new_context(viewport={"width": 390, "height": 844})
+            signed_in.add_cookies(page.context.cookies(origin))
+            trader = signed_in.new_page()
+            trader.set_default_timeout(6000)
+            trader.on("pageerror", lambda exc: errors.append(str(exc)))
+            mock_market_data(trader)
+            trader.goto(origin + "/account")
+            expect(trader.get_by_text("Email verified.", exact=True)).to_be_visible()
+            trader.goto(origin + "/paper")
+            expect(trader.locator("#cash")).to_have_text("$1,000.00")
+            trader.get_by_role("button", name="Paper Buy", exact=True).click()
+            expect(trader.locator("#status")).to_contain_text("Paper buy filled.")
+            trader.locator("#sell-portion").select_option("100")
+            trader.get_by_role("button", name="Paper Sell", exact=True).click()
+            expect(trader.locator("#status")).to_contain_text("Paper sell filled.")
+            expect(trader.locator("#history li")).to_have_count(2)
+            expect(trader.locator("#round-trips li")).to_have_count(1)
+            trader.goto(origin + "/account")
+            expect(trader.get_by_text("Email verified.", exact=True)).to_be_visible()
+            signed_in.close()
+
             page.get_by_role("button", name="Sign out").click()
             page.goto(origin + "/paper")
             assert export_backup(page)["portfolios"] == before["portfolios"]
@@ -276,8 +303,8 @@ def run(tmp):
         thread.join()
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
-        "account isolation, waitlist and feedback forms, first-visit guide, 404 page, offline backtest CSV, "
-        "strategy filters, chart controls and three viewport widths."
+        "account isolation, signed-in paper buy and sell, waitlist and feedback forms, first-visit guide, "
+        "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 
 
