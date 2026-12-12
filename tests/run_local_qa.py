@@ -51,8 +51,7 @@ def main():
 
         unit = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
         stages = [
-            ("Paper engine", ["node", "--experimental-default-type=module", "--test",
-                              "tests/paper_regression.mjs"], {}),
+            ("Paper engine", ["node", "--test", "tests/paper_regression.mjs"], {}),
             ("Flask / SQLite", unit, {}),
         ]
         if args.postgres:
