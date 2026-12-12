@@ -111,6 +111,14 @@ Register `POST /billing/webhook` in the test environment for `checkout.session.c
 
 ## Verification
 
+Use a current Node.js 22 or 24 LTS release to run the paper-engine tests. The
+local QA runner uses the same command, and the Platform checks workflow runs it
+on both versions.
+
+```sh
+node --test tests/paper_regression.mjs
+```
+
 ```sh
 python -m unittest discover -s tests -v
 ```
@@ -149,7 +157,7 @@ For a licensing inquiry, describe BTC-USD and ETH-USD historical candles, the da
 
 ## Integration candidate notes
 
-Private development only. Supabase magic-link callbacks now target `/paper`; update the approved redirect allowlist before provider-backed testing. Legacy in-flight root callbacks are not supported by this candidate; request a new link after configuration. Both identity systems remain separate pending Phase 2. No live payments or AI provider use is authorized. Local development and browser regression runs explicitly disable inherited Supabase configuration. The paper regression suite includes 50 checks, including mocked cloud revision conflicts, backup validation, exit-rule thresholds and export reconciliation. The Supabase portfolio access rules are proven against a disposable PostgreSQL in `tests/test_supabase_policies.py`, and the hosted policies on `frosty-ecosystem` matched the migration in a read-only check on 2026-11-29 (see `docs/step-3e-sync.md`). GitHub Actions are manual-only to avoid unapproved charges. Run `node --experimental-default-type=module --test tests/paper_regression.mjs` locally for the paper regression suite.
+Private development only. Supabase magic-link callbacks now target `/paper`; update the approved redirect allowlist before provider-backed testing. Legacy in-flight root callbacks are not supported by this candidate; request a new link after configuration. Both identity systems remain separate pending Phase 2. No live payments or AI provider use is authorized. Local development and browser regression runs explicitly disable inherited Supabase configuration. The paper regression suite includes 50 checks, including mocked cloud revision conflicts, backup validation, exit-rule thresholds and export reconciliation. The Supabase portfolio access rules are proven against a disposable PostgreSQL in `tests/test_supabase_policies.py`, and the hosted policies on `frosty-ecosystem` matched the migration in a read-only check on 2026-11-29 (see `docs/step-3e-sync.md`). GitHub Actions are manual-only to avoid unapproved charges.
 
 ## Latest simulator and CLI documentation (main baseline)
 
