@@ -5,6 +5,7 @@ The live check itself needs no stub; this only keeps it from rotting unseen.
 """
 
 import os
+import json
 import secrets
 import sys
 import tempfile
@@ -97,6 +98,17 @@ def main():
                 ("A reload keeps the portfolio", "BTC-USD trades changed after reload")
             ], failures
             print("PASS  A changed fill price with two rows was caught on reload.")
+
+            def malformed_export(page):
+                raise json.JSONDecodeError("invalid backup", "not json", 0)
+
+            with patch.object(live_smoke, "export_portfolios", malformed_export):
+                malformed = live_smoke.run(origin, 20, executable, None)
+            failures = [(name, detail) for name, status, _, detail in malformed.rows if status == "FAIL"]
+            assert len(failures) == 1
+            assert failures[0][0] == "Backup download holds both trades"
+            assert failures[0][1].startswith("invalid backup")
+            print("PASS  A malformed backup was reported as a structured step failure.")
         finally:
             server.shutdown()
     good = outcomes["prices work"]

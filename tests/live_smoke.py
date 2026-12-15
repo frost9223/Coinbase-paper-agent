@@ -38,7 +38,7 @@ class Report:
         started = time.monotonic()
         try:
             yield
-        except (AssertionError, PlaywrightError, StepFailed) as error:
+        except Exception as error:
             detail = " ".join(str(error).split())[:300] or error.__class__.__name__
             self.rows.append((name, "FAIL", time.monotonic() - started, detail))
             raise StepFailed(name) from error
