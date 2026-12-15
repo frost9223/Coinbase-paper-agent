@@ -170,7 +170,7 @@ Change `crossover_loss.expect.equity` to `"977.634194831015"`, rerun Step 3, see
   - `limit order beats strategy signal`: no exit rules, pending SELL limit 100 at 100%, candle `{end:120, price:101, side:'SELL'}`, gives `"Limit order"`, exactly one SELL.
   - `max loss blocks strategy buy at exactly the limit`: flat portfolio with `cash` 900 and `exitRules {maxLossPercent: 10}`. `strategyEntryBlock(p, {end:120, price:100, side:'BUY'}, 1000)` is truthy. With `cash` 900.01 it's `undefined`.
   - `cooldown boundary`: flat after a SELL at `end` 600, `{cooldownMinutes: 5}`. A BUY candle at `end` 840 is blocked with the message containing `"1 minute remaining"`. At `end` 900 it's `undefined`.
-- [ ] **Step 2: Run** `node --experimental-default-type=module --test tests/paper_regression.mjs 2>&1 | grep -E "^# (pass|fail)"`. Expected: `# fail 0`, and pass is baseline + 12.
+- [ ] **Step 2: Run** `node --test tests/paper_regression.mjs 2>&1 | grep -E "^# (pass|fail)"`. Expected: `# fail 0`, and pass is baseline + 12.
 - [ ] **Step 3: Mutation check** — set the stop test's close to 95.02 expecting `"Stop loss"`, see it FAIL, then restore.
 - [ ] **Step 4: Commit** `Pin browser exit-rule thresholds and precedence`.
 
