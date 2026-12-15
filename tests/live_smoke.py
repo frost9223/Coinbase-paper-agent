@@ -90,6 +90,16 @@ def image_ok(request, origin, path, kind):
     assert len(response.body()) > 100, f"{path} was empty"
 
 
+def export_portfolios(page):
+    """Compare saved state without the backup's per-download timestamp."""
+    with page.expect_download() as download:
+        page.locator("#backup-export").click()
+    backup = json.loads(Path(download.value.path()).read_text())
+    portfolios = backup.get("portfolios")
+    assert isinstance(portfolios, dict) and "BTC-USD" in portfolios, "missing BTC-USD backup"
+    return portfolios
+
+
 def run(origin, patience, executable, screenshot):
     report = Report()
     problems = []
@@ -165,17 +175,24 @@ def run(origin, patience, executable, screenshot):
                 expect(page.locator("#limit-status")).to_contain_text("Paper limit order canceled.")
                 expect(page.locator("#pending-limit")).to_contain_text("No limit order queued")
             with report.step("Backup download holds both trades"):
-                with page.expect_download() as download:
-                    page.locator("#backup-export").click()
-                backup = json.loads(Path(download.value.path()).read_text())
-                trades = backup["portfolios"]["BTC-USD"]["trades"]
-                assert len(trades) == 2, f"backup held {len(trades)} trades, expected 2"
+                saved = export_portfolios(page)
+                btc = saved["BTC-USD"]
+                trades = btc.get("trades", [])
+                assert [t.get("side") for t in trades] == ["BUY", "SELL"], "expected a buy then a sale"
+                assert all(t.get("price", 0) > 0 and t.get("units", 0) > 0 for t in trades), "invalid fill"
+                assert btc.get("units") == 0, "the position did not close"
+                assert btc.get("pendingLimitOrder") is None, "the canceled order was still pending"
             with report.step("A reload keeps the portfolio"):
                 before = page.locator("#cash").inner_text()
                 page.reload()
                 expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
                 expect(page.locator("#cash")).to_have_text(before)
                 expect(page.locator("#history li")).to_have_count(2)
+                expect(page.locator("#round-trips li")).to_have_count(1)
+                expect(page.locator("#pending-limit")).to_contain_text("No limit order queued")
+                restored = export_portfolios(page)
+                assert restored["BTC-USD"].get("trades") == trades, "BTC-USD trades changed after reload"
+                assert restored == saved, "saved portfolio state changed after reload"
             with report.step("No page errors and no HTTP 5xx during the run"):
                 assert not problems, "; ".join(problems[:5])
         except StepFailed:
