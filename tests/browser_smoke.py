@@ -37,6 +37,116 @@ def export_backup(page):
     return json.loads(download.value.path().read_text())
 
 
+def check_paper_sync(browser, origin, mock_market_data, errors):
+    """Run the real account and ledger code against an in-memory Supabase stand-in."""
+    rows = {}
+
+    def paper_row(actor, operation, filters, values):
+        # Only the provider rows are shared. Each profile has its own auth and IndexedDB.
+        row = rows.get(actor)
+        if operation == "insert":
+            assert values["user_id"] == actor and row is None
+            rows[actor] = {"portfolios": values["portfolios"], "revision": 1}
+        else:
+            assert filters["user_id"] == actor
+            if operation == "select":
+                return row
+            assert operation == "update" and row is not None
+            assert filters["revision"] == row["revision"]
+            assert values["revision"] == row["revision"] + 1
+            rows[actor] = values
+        return {"revision": rows[actor]["revision"]}
+
+    def open_paper(context):
+        context.set_default_timeout(6000)
+        context.expose_function("testPaperRow", paper_row)
+        context.add_init_script(path=ROOT / "tests/fixtures/paper_supabase.js")
+        # Block the real SDK and all off-site requests, even if the template changes.
+        context.route(
+            "**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort()
+        )
+        page = context.new_page()
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        mock_market_data(page)
+        page.goto(origin + "/paper")
+        return page
+
+    def sign_in(page, email):
+        panel = page.locator("#paper-account")
+        panel.locator("summary").click()
+        panel.get_by_label("Email address").fill(email)
+        panel.get_by_role("button", name="Send sign-in link").click()
+        expect(panel.get_by_role("status")).to_contain_text("Check your email")
+        page.goto(origin + "/paper?code=fixture")
+        expect(panel.get_by_role("status")).to_contain_text(f"Signed in as {email}.")
+        expect(page.locator("#paper-storage-note")).to_contain_text("saved to your account")
+
+    def check_ledger(page, cash, fills, closed=0):
+        expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
+        expect(page.locator("#cash")).to_have_text(cash)
+        expect(page.locator("#history li")).to_have_count(fills)
+        expect(page.locator("#round-trips li")).to_have_count(closed)
+
+    def buy_on_phone(phone, amount):
+        phone.locator("#buy-amount").fill(amount)
+        phone.get_by_role("button", name="Paper Buy", exact=True).tap()
+        expect(phone.locator("#status")).to_contain_text("Paper buy filled.")
+
+    def sign_out(phone, guest):
+        phone.locator("#paper-sign-out").tap()
+        expect(phone.locator("#paper-storage-note")).to_contain_text("saved in this browser")
+        check_ledger(phone, "$993.00", 1)
+        assert export_backup(phone)["portfolios"] == guest
+
+    with (
+        patch.dict(
+            os.environ, SUPABASE_URL="https://paper.invalid", SUPABASE_PUBLISHABLE_KEY="sb_publishable_fixture"
+        ),
+        browser.new_context(
+            viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+        ) as mobile,
+        browser.new_context() as desktop,
+    ):
+        phone = open_paper(mobile)
+        buy_on_phone(phone, "7")
+        check_ledger(phone, "$993.00", 1)
+        guest = export_backup(phone)["portfolios"]
+        sign_in(phone, "first@example.invalid")
+        check_ledger(phone, "$1,000.00", 0)
+        buy_on_phone(phone, "10")
+        check_ledger(phone, "$990.00", 1)
+        opened = export_backup(phone)["portfolios"]
+
+        # A fresh profile must load the open position without copying cookies or local state.
+        other = open_paper(desktop)
+        check_ledger(other, "$1,000.00", 0)
+        sign_in(other, "first@example.invalid")
+        check_ledger(other, "$990.00", 1)
+        assert export_backup(other)["portfolios"] == opened
+        other.locator("#sell-portion").select_option("100")
+        other.get_by_role("button", name="Paper Sell", exact=True).click()
+        expect(other.locator("#status")).to_contain_text("Paper sell filled.")
+        check_ledger(other, "$999.88", 2, 1)
+        closed = export_backup(other)["portfolios"]
+        assert [trade["side"] for trade in closed["BTC-USD"]["trades"]] == ["BUY", "SELL"]
+        assert closed["BTC-USD"]["units"] == 0
+        phone.reload()
+        check_ledger(phone, "$999.88", 2, 1)
+        assert export_backup(phone)["portfolios"] == closed
+
+        # Switching accounts on one device must not replace the guest or first account.
+        sign_out(phone, guest)
+        sign_in(phone, "second@example.invalid")
+        check_ledger(phone, "$1,000.00", 0)
+        buy_on_phone(phone, "25")
+        phone.reload()
+        check_ledger(phone, "$975.00", 1)
+        sign_out(phone, guest)
+        sign_in(phone, "first@example.invalid")
+        check_ledger(phone, "$999.88", 2, 1)
+        assert export_backup(phone)["portfolios"] == closed
+
+
 def run(tmp):
     os.environ.update(
         DATABASE_URL=f"sqlite:///{tmp}/browser.sqlite3",
@@ -88,11 +198,15 @@ def run(tmp):
                 ]
                 route.fulfill(json=describe_candles(candles, end, minutes))
 
-            page.route("**/market/**", chart)
-            page.route("**/quote/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD")))
-            page.route(
-                "**/signal/**", lambda r: r.fulfill(json=dict(end=end, price="100", side="HOLD"))
-            )
+            def mock_market_data(trading_page):
+                def price(route):
+                    route.fulfill(json=dict(end=end, price="100", side="HOLD"))
+
+                trading_page.route("**/market/**", chart)
+                trading_page.route("**/quote/**", price)
+                trading_page.route("**/signal/**", price)
+
+            mock_market_data(page)
 
             # A real trade, exit rules and queued order are saved by the original app at its original URL.
             page.goto(origin + ("/" if original else "/paper"))
@@ -166,9 +280,34 @@ def run(tmp):
             page.get_by_label("Password", exact=True).fill("replacement test passphrase")
             page.get_by_role("button", name="Sign in", exact=True).click()
             expect(page.get_by_text("Email verified.", exact=True)).to_be_visible()
+
+            # Carry over the sign-in cookies while keeping the original browser's portfolio isolated.
+            signed_in = browser.new_context(viewport={"width": 390, "height": 844})
+            signed_in.add_cookies(page.context.cookies(origin))
+            trader = signed_in.new_page()
+            trader.set_default_timeout(6000)
+            trader.on("pageerror", lambda exc: errors.append(str(exc)))
+            mock_market_data(trader)
+            trader.goto(origin + "/account")
+            expect(trader.get_by_text("Email verified.", exact=True)).to_be_visible()
+            trader.goto(origin + "/paper")
+            expect(trader.locator("#cash")).to_have_text("$1,000.00")
+            trader.get_by_role("button", name="Paper Buy", exact=True).click()
+            expect(trader.locator("#status")).to_contain_text("Paper buy filled.")
+            trader.locator("#sell-portion").select_option("100")
+            trader.get_by_role("button", name="Paper Sell", exact=True).click()
+            expect(trader.locator("#status")).to_contain_text("Paper sell filled.")
+            expect(trader.locator("#history li")).to_have_count(2)
+            expect(trader.locator("#round-trips li")).to_have_count(1)
+            trader.goto(origin + "/account")
+            expect(trader.get_by_text("Email verified.", exact=True)).to_be_visible()
+            signed_in.close()
+
             page.get_by_role("button", name="Sign out").click()
             page.goto(origin + "/paper")
             assert export_backup(page)["portfolios"] == before["portfolios"]
+
+            check_paper_sync(browser, origin, mock_market_data, errors)
 
             for width in (1440, 390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -276,8 +415,9 @@ def run(tmp):
         thread.join()
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
-        "account isolation, waitlist and feedback forms, first-visit guide, 404 page, offline backtest CSV, "
-        "strategy filters, chart controls and three viewport widths."
+        "account isolation, signed-in paper buy and sell, simulated cross-browser portfolio sync, "
+        "waitlist and feedback forms, first-visit guide, "
+        "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 
 
