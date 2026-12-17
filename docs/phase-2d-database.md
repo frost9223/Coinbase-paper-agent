@@ -11,10 +11,13 @@ The proposed roles are north_signal_migrator (owns the schema and tables) and no
 | --- | --- |
 | accounts | SELECT, INSERT, UPDATE |
 | identity_links | SELECT, INSERT |
+| beta_invitations | SELECT, INSERT, UPDATE |
 | account_mail | SELECT, INSERT, UPDATE, DELETE |
 | usage_windows | SELECT, INSERT, UPDATE, DELETE |
 | billing_events | SELECT, INSERT |
 | alembic_version | none |
+
+Revision `0004_beta_invitations` adds an empty table. It stores email and code digests, the issue time and claim deadline, a unique account reference after acceptance and the times of acceptance or revocation. The migration leaves existing accounts unchanged. Treat digests and invitation status as private data.
 
 ## Provisioning proposal (not an executable migration)
 Review the schema and role inventory first. Confirm no existing north_signal schema or role names and no legacy account tables requiring transfer. Do not reuse or replace existing objects. Confirm the project identity and plan limits, and that the administrative operator can create a schema owned by the designated migration role. An authorized operator may later provision the roles initially as NOLOGIN, without elevated privileges or passwords in source. Review the [tested role and schema provisioning proposal](../tests/recovery/provisioning.PROPOSAL.sql).

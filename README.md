@@ -29,7 +29,7 @@ Register, then open the newest `.eml` file in `instance/mailbox/` using your edi
 
 ## Website map
 
-The table describes standard mode. To preview the site without Coinbase paper data, run `NORTH_SAMPLE_ONLY=1 python localdev.py`. This keeps synthetic research and sign-in available while pausing the simulator, market feeds, historical reports, backtests and checkout. Unset or `0` restores public paper feeds. The switch does not enforce an invitation list. See [sample-only mode and rollback](docs/step-4-commercial-readiness.md#sample-only-mode-while-permission-is-pending).
+The table describes standard mode. To preview the site without Coinbase paper data, run `NORTH_SAMPLE_ONLY=1 python localdev.py`. This keeps synthetic research and sign-in available while pausing the simulator, market feeds, historical reports, backtests and checkout. Use `NORTH_BETA_INVITE_ONLY=1` to require a verified invitation when data resumes. Turning both switches off restores public paper feeds. See [sample-only mode and rollback](docs/step-4-commercial-readiness.md#sample-only-mode-while-permission-is-pending).
 
 | Path | Purpose | Access |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ The optional bridge links an existing verified North Signal account to its verif
 
 ## Subscription and AI integrations
 
-The planned private beta is free and invitation-only. Keep checkout disabled. See [Step 4 commercial readiness](docs/step-4-commercial-readiness.md) for the market-data review, access controls and deferred Stripe checks.
+The planned private beta is free and invitation-only. Keep checkout disabled. See [invitation management and rollout](docs/invitation-only-beta.md) for the two access switches, verification requirements, migration 0004, single-use codes and revocation. See [Step 4 commercial readiness](docs/step-4-commercial-readiness.md) for the market-data review, access controls and deferred Stripe checks.
 
 **Stripe sandbox.** `northsignal/billing.py` implements hosted subscription Checkout, the customer portal and a signed webhook endpoint. Real charges are disabled in this build. For an approved sandbox integration test, configure `NORTH_STRIPE_TEST=1`, the test secret key, the endpoint signing secret, a test monthly USD Price, and the canonical public origin. Set `PREMIUM_MONTHLY_CENTS` to the Price's unit amount. Checkout verifies the currency, amount, monthly interval and test mode server-side. Configure a sandbox portal that supports cancellation. The account page links to the portal after the first checkout.
 
@@ -151,7 +151,7 @@ Set `BROWSER_EXECUTABLE` to use an existing compatible Chromium binary. To verif
 
 The SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate.
 
-For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Selecting the expected mode does not change the site.
+For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Add `--invite-only` when invitations are enabled, including alongside `--sample-only` during the pause. Both invitation modes run nine guest checks. Selecting the expected mode does not change the site.
 
 ## Release boundary
 

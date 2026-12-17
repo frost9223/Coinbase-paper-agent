@@ -32,6 +32,17 @@ identity_links = sa.Table(
     sa.Column("subject", sa.String(36), nullable=False),
     sa.UniqueConstraint("issuer", "subject", name="uq_identity_provider_subject"),
 )
+beta_invitations = sa.Table(
+    "beta_invitations",
+    metadata,
+    sa.Column("email_digest", sa.String(64), primary_key=True),
+    sa.Column("code_digest", sa.String(64)),
+    sa.Column("issued_at", sa.BigInteger, nullable=False),
+    sa.Column("expires_at", sa.BigInteger, nullable=False),
+    sa.Column("account_id", sa.String(32), sa.ForeignKey("accounts.id"), unique=True),
+    sa.Column("accepted_at", sa.BigInteger),
+    sa.Column("revoked_at", sa.BigInteger),
+)
 account_mail = sa.Table(
     "account_mail",
     metadata,

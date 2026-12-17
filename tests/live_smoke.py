@@ -8,8 +8,9 @@ backup, reloads and opens the feedback form without submitting it. Everything it
 trades is simulated and lives in that browser's own storage, so it never signs in,
 never needs a secret and never writes to the site's database.
 
-Pass --sample-only to expect NORTH_SAMPLE_ONLY=1 and check the paused simulator,
-synthetic reports, waitlist and closed market routes instead of placing trades.
+Pass --sample-only to expect NORTH_SAMPLE_ONLY=1 or --invite-only to expect
+NORTH_BETA_INVITE_ONLY=1. Use both while invitations are available and trading
+is paused. Restricted guest checks never redeem an invitation or submit a form.
 """
 
 import argparse
@@ -112,12 +113,24 @@ def check_legal(report, page, request, origin):
             assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
 
 
-def check_sample_only(report, page, request, origin):
-    with report.step("Paper trading is paused and the simulator is absent"):
+def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only):
+    heading = "Paper trading is paused" if sample_only else "Invitation required"
+    with report.step(f"{heading} and the simulator is absent"):
         assert page.goto(origin + "/paper").status == 200
         simulator = page.locator('#paper-check, [data-pair-summary], script[src*="/paper.js"]')
         assert simulator.count() == 0, "the simulator is still present"
-        expect(page.locator("h1")).to_have_text("Paper trading is paused")
+        expect(page.locator("h1")).to_have_text(heading)
+    if invite_only:
+        with report.step("The private beta panel offers sign-in and registration"):
+            panel = page.get_by_role("region", name="Private beta", exact=True)
+            assert panel.count() == 1, "the invitation panel is missing"
+            expect(panel).to_be_visible()
+            if sample_only:
+                expect(panel.get_by_role("heading", name="Invitation required")).to_be_visible()
+            for label, path in (("Sign in to North Signal", "/login"), ("Create an account", "/register")):
+                link = panel.get_by_role("link", name=label, exact=True)
+                expect(link).to_be_visible()
+                expect(link).to_have_attribute("href", path)
     check_legal(report, page, request, origin)
     with report.step("Pricing shows the waitlist without submitting it"):
         assert page.goto(origin + "/pricing").status == 200
@@ -137,7 +150,7 @@ def check_sample_only(report, page, request, origin):
             assert response.status == 403, f"{path} answered HTTP {response.status}, expected 403"
 
 
-def run(origin, patience, executable, screenshot, *, sample_only=False):
+def run(origin, patience, executable, screenshot, *, sample_only=False, invite_only=False):
     report = Report()
     problems = []
     with sync_playwright() as pw:
@@ -167,9 +180,18 @@ def run(origin, patience, executable, screenshot, *, sample_only=False):
             with report.step("Browser icons are served"):
                 image_ok(request, origin, "/favicon.ico", "icon")
                 image_ok(request, origin, "/apple-touch-icon.png", "png")
-            if sample_only:
-                check_sample_only(report, page, request, origin)
-                with report.step("No page errors and no HTTP 5xx during the run"):
+            if sample_only or invite_only:
+                # Explicit denial probes use the separate API client. The guest UI
+                # must never request prices, even if the server refuses the request.
+                def note_feed(req):
+                    path = urllib.parse.urlsplit(req.url).path
+                    if path.startswith(("/market/", "/signal/", "/quote/")):
+                        problems.append(f"unexpected guest feed request to {path}")
+
+                page.on("request", note_feed)
+                check_restricted_guest(report, page, request, origin,
+                                       sample_only=sample_only, invite_only=invite_only)
+                with report.step("No automatic market requests, page errors or HTTP 5xx"):
                     assert not problems, "; ".join(problems[:5])
                 return report
             with report.step("Open /paper and the page finishes loading"):
@@ -256,6 +278,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin", help="site address, for example https://example.onrender.com")
     parser.add_argument("--sample-only", action="store_true", help="expect NORTH_SAMPLE_ONLY=1")
+    parser.add_argument("--invite-only", action="store_true", help="expect NORTH_BETA_INVITE_ONLY=1")
     parser.add_argument("--wake-seconds", type=float, default=150,
                         help="how long to wait for a sleeping host (default 150)")
     parser.add_argument("--browser-executable", default=os.environ.get("BROWSER_EXECUTABLE"))
@@ -266,7 +289,7 @@ def main():
     if not origin.startswith(("http://", "https://")):
         parser.error("origin must start with http:// or https://")
     report = run(origin, args.wake_seconds, args.browser_executable, args.screenshot,
-                 sample_only=args.sample_only)
+                 sample_only=args.sample_only, invite_only=args.invite_only)
     print(report.text(origin))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

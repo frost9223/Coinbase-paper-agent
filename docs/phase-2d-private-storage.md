@@ -29,10 +29,12 @@ Official documentation:
 python -m flask --app web db-upgrade
 ```
 
-6. Verify migration revision, six private tables, RLS, effective grants including column grants, no public account copies, denial of runtime DDL, and advisor findings. Test existing portfolio isolation using synthetic accounts in a separately approved environment. Keep all provider-dependent features disabled.
+6. Verify revision `0004_beta_invitations`, seven private tables including migration history, six backend policies, RLS, effective grants including column grants, no public account copies, denial of runtime DDL and advisor findings. Test existing portfolio isolation using synthetic accounts in a separately approved environment. Keep all provider-dependent features disabled.
 7. Only after separate cutover approval, configure the restricted runtime connection and NORTH_DB_SCHEMA=north_signal on Render. Verify sign-in, preserved entitlements and restart persistence. Do not enable MailerSend, Apple or Stripe provider actions as part of this cutover.
 
 ## Rollback
+With invitations off, this release also supports the exact six-table layout from `0003_identity_links` with its existing policies and grants. The application role cannot read migration history. Verify the revision separately before enabling invitation access. Earlier builds expecting six tables will refuse the expanded schema. To pause invitations after an upgrade, keep a compatible build and disable the feature while maintaining the sample-only restriction. Preserve the invitation records, including revocations.
+
 A failed migration transaction must leave the previous state unchanged. Stop on unexpected permissions, objects or data. Retain the last verified deployment and previous storage configuration plus a tested restore. If activation fails, freeze new writes, reconcile any new records, and revert application and storage under separate approval. Never silently fall back to empty SQLite, automatically drop the private schema, restore over live data, or duplicate mail/billing operations. Record only non-sensitive revisions, counts and test evidence.
 
 No hosted migrations, role creation, credential changes, spending or production activation are authorized by this development branch.

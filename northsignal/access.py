@@ -9,7 +9,7 @@ from flask import abort, current_app, g, jsonify, redirect, render_template, req
 from .auth import is_premium
 
 ANYONE = "anyone"
-MARKET_DATA = "market_data"  # public only when Coinbase paper feeds are enabled
+MARKET_DATA = "market_data"  # sample-only and invitation checks run before the view
 SIGNED_IN = "signed_in"
 VERIFIED = "verified"
 PREMIUM = "premium"
@@ -55,6 +55,7 @@ RULES = {
     "account.identity_unlink": SIGNED_IN,  # password session only, with a fresh password
     "billing.portal": SIGNED_IN,
     # Verified email
+    "account.accept_beta": VERIFIED,
     "billing.checkout": VERIFIED,
     # Premium
     "research.explain": PREMIUM,
@@ -79,8 +80,13 @@ def offline_answer(endpoint):
     """A switched-off feature answers the same way whether or not anyone is signed in."""
     from . import billing, identity  # late import: both modules import auth, as this one does
 
-    if endpoint == "billing.checkout" and current_app.config["SAMPLE_ONLY"]:
-        return 503, "Checkout is closed during the sample preview."
+    if endpoint == "account.accept_beta" and not current_app.config["BETA_INVITE_ONLY"]:
+        return 404, None
+    if endpoint == "billing.checkout":
+        if current_app.config["SAMPLE_ONLY"]:
+            return 503, "Checkout is closed during the sample preview."
+        if current_app.config["BETA_INVITE_ONLY"]:
+            return 503, "Checkout is closed during the free private beta."
     if endpoint in ("billing.checkout", "billing.portal") and not billing.ready():
         return 503, "Sandbox billing is offline."
     if endpoint in (
@@ -118,11 +124,7 @@ def install(app, rules=None):
         if level is None:
             abort(403)  # closed by default: no access level declared
         if level == MARKET_DATA:
-            if not app.config["SAMPLE_ONLY"]:
-                return None
-            if endpoint == "backtest.index":
-                return sample_notice()
-            return jsonify(error="Market data is paused."), 403, {"Cache-Control": "no-store"}
+            return market_refusal(as_json=endpoint != "backtest.index")
         if level in (ANYONE, WEBHOOK, LIVE_OWNER):
             return None
         offline = offline_answer(endpoint)
@@ -134,18 +136,41 @@ def install(app, rules=None):
         if not account:
             return to_sign_in(endpoint)
         if level == VERIFIED and not account["verified_at"]:
+            if endpoint == "account.accept_beta":
+                return render_template(
+                    "account.html", message="Verify your email before accepting an invitation."
+                ), 403
             return render_template(
                 "account.html", message="Verify your email before starting test checkout."
             ), 403
         return None
 
 
-def sample_notice():
-    return render_template(
-        "notice.html",
-        title="Market data is paused",
-        message="Explore synthetic data in Analytics and Strategy Lab while historical reports and backtests are paused.",
-    ), 403
+def market_open():
+    """One policy for the paper page, direct feeds, backtests and historical research."""
+    cfg = current_app.config
+    return not cfg["SAMPLE_ONLY"] and (
+        not cfg["BETA_INVITE_ONLY"] or g.get("beta_accepted", False)
+    )
+
+
+def market_refusal(*, as_json=False):
+    if market_open():
+        return None
+    status = 403
+    if current_app.config["SAMPLE_ONLY"]:
+        title = "Market data is paused"
+        message = "Explore synthetic data in Analytics and Strategy Lab while historical reports and backtests are paused."
+    elif g.get("beta_unavailable"):
+        status = 503
+        title = "Beta access unavailable"
+        message = "We couldn’t check your invitation. Try again shortly."
+    else:
+        title = "Invitation required"
+        message = "Sign in to North Signal with the invited email and accept your invitation in Account."
+    if as_json:
+        return jsonify(error=title + "."), status, {"Cache-Control": "no-store"}
+    return render_template("notice.html", title=title, message=message), status
 
 
 def premium_notice():

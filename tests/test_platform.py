@@ -192,7 +192,8 @@ class PlatformTests(PlatformCase):
         migrate(self.db)
         self.assertEqual(
             set(sa.inspect(self.db).get_table_names()),
-            {"alembic_version", "accounts", "billing_events", "usage_windows", "account_mail", "identity_links"},
+            {"alembic_version", "accounts", "billing_events", "usage_windows", "account_mail",
+             "identity_links", "beta_invitations"},
         )
 
     def test_accounts_disabled_without_key(self):

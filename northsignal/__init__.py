@@ -10,11 +10,18 @@ import sqlalchemy as sa
 from flask import abort, g, render_template, request, session
 from sqlalchemy.engine import make_url
 
-from . import access, account_mail, auth, billing, identity, intake, research, private_db, proxy
+from . import access, account_mail, auth, billing, identity, intake, invitations, research, private_db, proxy
 from .db import accounts, migrate
 
 # The private beta stays out of search results until the market-data license and launch are settled.
 ROBOTS = "noindex, nofollow"
+
+
+def access_flag(name):
+    value = os.getenv(name, "0").strip()
+    if value not in {"0", "1"}:
+        raise ValueError(f"{name} must be 0 or 1.")
+    return value == "1"
 
 
 def install(app):
@@ -34,11 +41,9 @@ def install(app):
     cents = int(os.environ.get("PREMIUM_MONTHLY_CENTS", "1299"))
     if not 1 <= cents <= 999999:
         raise ValueError("PREMIUM_MONTHLY_CENTS must be between 1 and 999999.")
-    sample_only = os.getenv("NORTH_SAMPLE_ONLY", "0").strip()
-    if sample_only not in {"0", "1"}:
-        raise ValueError("NORTH_SAMPLE_ONLY must be 0 or 1.")
     app.config.update(
-        SAMPLE_ONLY=sample_only == "1",
+        SAMPLE_ONLY=access_flag("NORTH_SAMPLE_ONLY"),
+        BETA_INVITE_ONLY=access_flag("NORTH_BETA_INVITE_ONLY"),
         SECRET_KEY=secret if len(secret) >= 32 else None,
         SESSION_COOKIE_NAME="north_session",
         SESSION_COOKIE_HTTPONLY=True,
@@ -75,10 +80,11 @@ def install(app):
         OPENAI_KEY=os.getenv("OPENAI_API_KEY", ""),
         OPENAI_MODEL=os.getenv("OPENAI_MODEL", ""),
     )
-    engine = (private_db.private_engine(database) if schema else
+    engine = (private_db.private_engine(database, allow_pre_beta=not app.config["BETA_INVITE_ONLY"]) if schema else
               sa.create_engine(url, pool_pre_ping=True, hide_parameters=True))
     app.extensions["north_db"] = engine
     account_mail.install(app)
+    invitations.install(app)
     proxy.install(app, os.environ.get("NORTH_TRUSTED_PROXY_HOPS", ""))
     for blueprint in (auth.pages, billing.pages, research.pages, intake.pages):
         app.register_blueprint(blueprint)
@@ -86,6 +92,8 @@ def install(app):
     @app.before_request
     def load_account():
         g.account = None
+        g.beta_accepted = False
+        g.beta_unavailable = False
         # Every page knows who is signed in, except endpoints that never use the session.
         if (
             request.endpoint is not None
@@ -119,6 +127,13 @@ def install(app):
                     "account.logout", "account.login", "account.identity_sign_in", "account.identity_refresh",
                 }:
                     abort(403, description="Sign in with your North Signal password for this action.")
+            if app.config["BETA_INVITE_ONLY"] and g.account and g.account["verified_at"]:
+                # Never cache access in a cookie. The next request must see a revocation.
+                try:
+                    g.beta_accepted = invitations.admitted(g.account)
+                except sa.exc.SQLAlchemyError:
+                    # A missing invitations table must never enable the simulator.
+                    g.beta_unavailable = True
 
     # Runs after load_account, so the gate sees the signed-in account.
     access.install(app)
@@ -136,6 +151,9 @@ def install(app):
         return dict(
             absolute_url=absolute_url,
             sample_only=app.config["SAMPLE_ONLY"],
+            invite_only=app.config["BETA_INVITE_ONLY"],
+            beta_accepted=g.get("beta_accepted", False),
+            market_open=access.market_open(),
             monthly=f"${Decimal(cents) / 100:,.2f}",
             csrf=auth.csrf_token,
             mail_enabled=account_mail.configured(),
@@ -177,7 +195,7 @@ def install(app):
         return render_template(
             "notice.html",
             title="Accounts temporarily unavailable",
-            message=("Try again shortly." if app.config["SAMPLE_ONLY"] else
+            message=("Try again shortly." if not access.market_open() else
                      "Try again shortly. You can still open the public simulator."),
         ), 503
 

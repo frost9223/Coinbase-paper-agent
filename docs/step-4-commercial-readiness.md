@@ -32,7 +32,7 @@ Run `NORTH_SAMPLE_ONLY=1 python localdev.py` to try the preview locally. Local d
 - **Direct requests** for quotes, signals, market snapshots, historical backtests including CSV and Coinbase research return HTTP 403 even for Premium accounts. [Route tests](../tests/test_sample_only.py) check that the server skips provider and cache lookups.
 - **Existing data** stays in place. The switch cannot recall exports or data already in an open tab. It leaves Supabase permissions and owner-only live features unchanged. Recheck storage, exports and any other access paths against the license.
 - **Verification** uses the eight-step [guest check](../tests/live_smoke.py) with `--sample-only`. A normal 12-step paper-flow run should fail in this mode. The [local browser test](../tests/browser_smoke.py) checks both modes and preservation of saved portfolios.
-- **Rollback** requires care. An older build can ignore the setting. Keep the site restricted at the hosting layer if rolling back to a build without this protection. Removing the setting or using `0` restores public paper feeds. Implement and verify invitation controls before enabling market data for a private beta.
+- **Rollback** requires care. An older build can ignore the setting. Keep the site restricted at the hosting layer if rolling back to a build without this protection. Removing the setting or using `0` restores public paper feeds unless [invitation controls](invitation-only-beta.md) are enabled. Verify those controls with both switches enabled before considering a change to market-data access.
 
 ### Review before enabling market data
 

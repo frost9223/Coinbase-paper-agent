@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}North Signal AI Analytics{% endblock %}</title>
 {% set page_title = self.title() %}{% include "_head.html" %}
-<link rel="stylesheet" href="{{ url_for('static',filename='platform.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='platform.css',v='beta1') }}">
 <script src="{{ url_for('static',filename='research-chart.js') }}" defer></script></head>
 <body>{% include "_nav.html" %}{% block disclaimer %}{% include "_disclaimer.html" %}{% endblock %}
 <main id="content">{% block body %}{% endblock %}</main>

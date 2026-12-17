@@ -19,7 +19,7 @@ from sqlalchemy.engine import URL, make_url
 from northsignal import account_mail as mail_worker, analytics, install
 from northsignal import private_db as p
 from backtest import backtest
-from northsignal.db import accounts, identity_links, migrate, usage, events, account_mail
+from northsignal.db import accounts, identity_links, migrate, usage, events, account_mail, beta_invitations
 
 
 class PrivateConfigTests(unittest.TestCase):
@@ -126,6 +126,10 @@ class PrivatePostgresTests(unittest.TestCase):
         with self.runtime.begin() as c:
             c.execute(accounts.insert().values(id=account_id, email="fixture@example.invalid", password_hash="fixture"))
             c.execute(identity_links.insert().values(account_id=account_id, issuer="fixture", subject=str(uuid.uuid4())))
+            c.execute(beta_invitations.insert().values(
+                email_digest="a" * 64, code_digest="b" * 64, issued_at=1, expires_at=100))
+            c.execute(beta_invitations.update().where(beta_invitations.c.email_digest == "a" * 64)
+                      .values(account_id=account_id, accepted_at=2, code_digest=None))
             c.execute(usage.insert().values(scope="fixture", ends=123, count=1))
             c.execute(events.insert().values(id="fixture", processed_at=1))
             c.execute(account_mail.insert().values(id=uuid.uuid4().hex, account_id=account_id,
@@ -134,6 +138,7 @@ class PrivatePostgresTests(unittest.TestCase):
         with self.runtime.connect() as c:
             self.assertEqual(c.scalar(sa.select(accounts.c.id)), account_id)
             self.assertEqual(c.scalar(sa.select(identity_links.c.account_id)), account_id)
+            self.assertEqual(c.scalar(sa.select(beta_invitations.c.account_id)), account_id)
         with self.admin.connect() as c:
             self.assertEqual(set(sa.inspect(c).get_table_names(schema=p.SCHEMA)), p.TABLES)
             self.assertFalse(set(sa.inspect(c).get_table_names(schema="public")) & p.TABLES)
@@ -147,6 +152,7 @@ class PrivatePostgresTests(unittest.TestCase):
         for statement in (
             "CREATE TABLE north_signal.unauthorized (id integer)",
             "DELETE FROM north_signal.accounts",
+            "DELETE FROM north_signal.beta_invitations WHERE false",
             "SELECT * FROM north_signal.alembic_version",
         ):
             with self.subTest(statement=statement):
@@ -154,18 +160,57 @@ class PrivatePostgresTests(unittest.TestCase):
                     with self.runtime.begin() as c:
                         c.exec_driver_sql(statement)
 
+    def test_private_0003_compatibility_still_checks_policies_and_grants(self):
+        # Reproduce the previous release's layout on this disposable schema.
+        old = sa.create_engine(self.urls[p.MIGRATION_ROLE],
+                               connect_args={"options": "-c search_path=north_signal"})
+        self.engines.append(old)
+        migrate(old, "0003_identity_links")
+        with old.begin() as c:
+            c.exec_driver_sql("GRANT USAGE ON SCHEMA north_signal TO north_signal_app")
+            for table in sa.inspect(c).get_table_names(schema=p.SCHEMA):
+                c.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+                if table != "alembic_version":
+                    c.exec_driver_sql(f"CREATE POLICY north_signal_backend ON {table} "
+                                      "TO north_signal_app USING (true) WITH CHECK (true)")
+                    c.exec_driver_sql(f"GRANT {p.GRANTS[table]} ON {table} TO north_signal_app")
+        compat = p.private_engine(self.urls[p.APP_ROLE], require_tls=False, allow_pre_beta=True)
+        self.engines.append(compat)
+        with compat.begin() as c:
+            c.execute(accounts.insert().values(id="a"*32, email="old@example.invalid", password_hash="fixture"))
+        with self.assertRaises(sa.exc.OperationalError):
+            with self.runtime.connect():
+                pass
+        with old.begin() as c:
+            c.exec_driver_sql("ALTER POLICY north_signal_backend ON accounts USING (false)")
+        with self.assertRaises(sa.exc.OperationalError):
+            with compat.connect():
+                pass
+        with old.begin() as c:
+            c.exec_driver_sql("ALTER POLICY north_signal_backend ON accounts USING (true)")
+            c.exec_driver_sql("REVOKE UPDATE ON accounts FROM north_signal_app")
+        with self.assertRaises(sa.exc.OperationalError):
+            with compat.connect():
+                pass
+        migrate(self.owner, private=True)
+        for runtime in (compat, self.runtime):
+            with runtime.connect() as c:
+                self.assertEqual(c.scalar(sa.select(accounts.c.id)), "a"*32)
+                self.assertIsNone(c.scalar(sa.select(beta_invitations.c.email_digest)))
+
     def test_migration_refuses_public_legacy_tables_without_writes(self):
-        with self.admin.begin() as c:
-            c.exec_driver_sql("CREATE TABLE public.accounts (id integer)")
-        try:
-            with self.assertRaises(p.BoundaryError):
-                migrate(self.owner, private=True)
-            with self.admin.connect() as c:
-                self.assertEqual(sa.inspect(c).get_table_names(schema=p.SCHEMA), [])
-                self.assertIn("accounts", sa.inspect(c).get_table_names(schema="public"))
-        finally:
+        for table in ("accounts", "beta_invitations"):
             with self.admin.begin() as c:
-                c.exec_driver_sql("DROP TABLE public.accounts")
+                c.exec_driver_sql(f"CREATE TABLE public.{table} (id integer)")
+            try:
+                with self.assertRaises(p.BoundaryError):
+                    migrate(self.owner, private=True)
+                with self.admin.connect() as c:
+                    self.assertEqual(sa.inspect(c).get_table_names(schema=p.SCHEMA), [])
+                    self.assertIn(table, sa.inspect(c).get_table_names(schema="public"))
+            finally:
+                with self.admin.begin() as c:
+                    c.exec_driver_sql(f"DROP TABLE public.{table}")
 
 
     def test_protected_role_memberships_block_runtime_and_migration(self):
@@ -242,10 +287,10 @@ class PrivatePostgresTests(unittest.TestCase):
         app.add_url_rule("/paper", endpoint="dashboard", view_func=lambda: "Paper fixture")
         factory = p.private_engine
 
-        def fixture_engine(value):
+        def fixture_engine(value, *, allow_pre_beta=False):
             # The sole TLS exception is the already validated loopback test URL.
             self.assertEqual(make_url(value), self.urls[p.APP_ROLE])
-            return factory(value, require_tls=False)
+            return factory(value, require_tls=False, allow_pre_beta=allow_pre_beta)
 
         with patch.dict(os.environ, {
             "NORTH_DB_SCHEMA": p.SCHEMA,

@@ -134,12 +134,14 @@ def verify(cluster):
         "AND tablename='paper_portfolios';") == "3", "Portfolio policies missing")
     require(cluster.fixture(
         "SELECT count(*) FROM pg_policies WHERE schemaname='north_signal' "
-        "AND policyname='north_signal_backend';") == "5", "Private policies missing")
+        "AND policyname='north_signal_backend';") == "6", "Private policies missing")
     require(cluster.fixture(
         "SELECT relrowsecurity FROM pg_class WHERE oid='public.paper_portfolios'::regclass;")
         == "t", "Portfolio RLS disabled")
     cluster.denied("SELECT * FROM public.paper_portfolios;", "anon")
     cluster.denied("SELECT * FROM north_signal.accounts;", "authenticated")
+    cluster.denied("SELECT * FROM north_signal.beta_invitations;", "authenticated")
+    cluster.denied("DELETE FROM north_signal.beta_invitations WHERE false;", "north_signal_app")
     cluster.denied("CREATE TABLE north_signal.nope(id int);", "north_signal_app")
 
 

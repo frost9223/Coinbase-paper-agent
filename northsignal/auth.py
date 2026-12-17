@@ -20,7 +20,7 @@ from flask import (
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import account_mail, identity
+from . import account_mail, identity, invitations
 from .db import accounts, engine, reserve
 
 pages = Blueprint("account", __name__)
@@ -58,7 +58,8 @@ def authenticate(mode):
         return render_template(
             "notice.html",
             title="Accounts are offline",
-            message=("The sample research workspace is open." if current_app.config["SAMPLE_ONLY"] else
+            message=("The sample research workspace is open." if current_app.config["SAMPLE_ONLY"]
+                     or current_app.config["BETA_INVITE_ONLY"] else
                      "Paper trading and the sample research workspace are open."),
         ), 503
     if request.method == "GET":
@@ -234,6 +235,28 @@ def allow_code_attempt(action, email, per_email):
     return reserve(identity_scope(action + "i:", peer), 30, 900) and reserve(
         identity_scope(action + "e:", email), per_email, 900
     )
+
+
+@pages.post("/account/beta")
+def accept_beta():
+    """Change only beta membership. Account verification and plan access are separate."""
+    require_csrf()
+
+    def problem(text, status):
+        return render_template("account.html", beta_error=text), status
+
+    unavailable = "We couldn’t check your invitation. Try again shortly."
+    if g.beta_unavailable:
+        return problem(unavailable, 503)
+    try:
+        if not allow_code_attempt("beta", g.account["email"], 10):
+            return problem("Too many attempts. Try again in 15 minutes.", 429)
+        if not invitations.redeem(g.account, request.form.get("code", "")):
+            return problem("This invitation couldn’t be accepted. Check the code and the email you used, "
+                           "or ask for a new invitation.", 400)
+    except sa.exc.SQLAlchemyError:
+        return problem(unavailable, 503)
+    return redirect(url_for("account.overview", _anchor="private-beta"), 303)
 
 
 @pages.post("/account/email/resend")
