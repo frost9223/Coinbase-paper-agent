@@ -2,11 +2,12 @@
 
 ## Running the recovery workflow
 
-Once this workflow is on `main` and the owner confirms sufficient included Actions minutes,
+After confirming sufficient included Actions minutes and the intended revision on `main`,
 open [Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/recovery-tests.yml).
 Tap **Run workflow**, choose **main**, then tap **Run workflow**. Record the run URL and commit.
 Open **recovery → Synthetic encrypted dump and independent restore**. Check for the
-encryption, invitation, restoration and cleanup results. A skipped job provides no recovery evidence.
+two encryption results, rollback, retry, invitation, restoration and cleanup results.
+A skipped job provides no recovery evidence.
 
 On `main`, this is a separate manual run. Platform checks still invokes the recovery job
 only on the two historical Phase 2D branches. Those branches predate invitation storage.
@@ -15,14 +16,26 @@ It builds a disposable image from `postgres:17-bookworm` and public packages, th
 the rehearsal without network access as an unprivileged user with a read-only image and
 temporary writable storage. Exact image and package versions can change.
 
-The rehearsal creates two independent temporary clusters with private Unix
-sockets and no TCP. It seeds synthetic data using the checked-in portfolio
-migration and a minimal mock of Supabase Auth, plus the application schema created by its real Alembic migrations. It encrypts the actual pg_dump archive using AES-256, verifies
-SHA-256 after decryption, stops the source, and restores into the independent
-target after recreating fixture roles. It checks counts, two-owner isolation,
-portfolio revisions, private schema ownership/RLS, denied client access and
-runtime DDL denial. It also checks the account migration revision, synthetic password sign-in,
-session version, subscription entitlement, identity link, mail queue and billing and quota records.
+The [PostgreSQL 17 rehearsal](../tests/recovery/rehearse_postgres.py) uses three
+independent temporary clusters, private Unix sockets and no TCP. For each transfer
+it encrypts a `pg_dump` archive with AES-256, checks SHA-256 after decryption,
+stops the source, recreates the fixture roles and restores to a fresh cluster.
+
+1. Start at `0003_identity_links` with synthetic data in all five application tables,
+   the checked-in portfolio migration and a minimal Supabase Auth fixture. Verify
+   portfolio ownership, revisions, private grants and row-level security.
+2. Restore the first archive. Run the real private upgrade and inject a failure
+   after the new grants are applied. Verify that the original revision, records,
+   permissions and policies survived the rollback. Retry without the fault and check
+   that `0004_beta_invitations` has preserved every original row and added an empty
+   invitation table. Disable the fixture migration login again.
+3. Issue synthetic invitations, verify access, and restore the second archive.
+   Recheck sign-in, session versions, subscription and identity data, mail,
+   billing, quotas, portfolio isolation and denial of unauthorized access.
+
+The [PostgreSQL 16 compatibility test](../tests/test_private_db.py) also exercises
+the [failed upgrade and retry](../tests/recovery/pre_beta.py) in Platform checks.
+The rollback covers a failure before commit. It does not undo a committed migration.
 
 The [account rehearsal](../tests/recovery/flask_accounts.py) issues three synthetic
 invitations and compares every stored field before and after restoration. An invited

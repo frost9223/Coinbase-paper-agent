@@ -20,6 +20,7 @@ from northsignal import account_mail as mail_worker, analytics, install
 from northsignal import private_db as p
 from backtest import backtest
 from northsignal.db import accounts, identity_links, migrate, usage, events, account_mail, beta_invitations
+from tests.recovery import pre_beta
 
 
 class PrivateConfigTests(unittest.TestCase):
@@ -162,18 +163,9 @@ class PrivatePostgresTests(unittest.TestCase):
 
     def test_private_0003_compatibility_still_checks_policies_and_grants(self):
         # Reproduce the previous release's layout on this disposable schema.
-        old = sa.create_engine(self.urls[p.MIGRATION_ROLE],
-                               connect_args={"options": "-c search_path=north_signal"})
+        old = pre_beta.previous_engine(self.urls[p.MIGRATION_ROLE])
         self.engines.append(old)
-        migrate(old, "0003_identity_links")
-        with old.begin() as c:
-            c.exec_driver_sql("GRANT USAGE ON SCHEMA north_signal TO north_signal_app")
-            for table in sa.inspect(c).get_table_names(schema=p.SCHEMA):
-                c.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-                if table != "alembic_version":
-                    c.exec_driver_sql(f"CREATE POLICY north_signal_backend ON {table} "
-                                      "TO north_signal_app USING (true) WITH CHECK (true)")
-                    c.exec_driver_sql(f"GRANT {p.GRANTS[table]} ON {table} TO north_signal_app")
+        pre_beta.create_previous_schema(old)
         compat = p.private_engine(self.urls[p.APP_ROLE], require_tls=False, allow_pre_beta=True)
         self.engines.append(compat)
         with compat.begin() as c:
@@ -181,6 +173,12 @@ class PrivatePostgresTests(unittest.TestCase):
         with self.assertRaises(sa.exc.OperationalError):
             with self.runtime.connect():
                 pass
+        before = pre_beta.snapshot(compat, before_upgrade=True)
+        pre_beta.fail_upgrade(self.owner)
+        with self.owner.connect() as c:
+            self.assertEqual(c.execute(pre_beta.REVISION).scalar_one(), pre_beta.PREVIOUS)
+        self.assertTrue(pre_beta.snapshot(compat, before_upgrade=True) == before,
+                        "The failed invitation upgrade changed an existing record")
         with old.begin() as c:
             c.exec_driver_sql("ALTER POLICY north_signal_backend ON accounts USING (false)")
         with self.assertRaises(sa.exc.OperationalError):
@@ -193,6 +191,10 @@ class PrivatePostgresTests(unittest.TestCase):
             with compat.connect():
                 pass
         migrate(self.owner, private=True)
+        with self.owner.connect() as c:
+            self.assertEqual(c.execute(pre_beta.REVISION).scalar_one(), pre_beta.CURRENT)
+        self.assertTrue(pre_beta.snapshot(self.runtime, before_upgrade=False) == before,
+                        "The invitation upgrade changed an existing record")
         for runtime in (compat, self.runtime):
             with runtime.connect() as c:
                 self.assertEqual(c.scalar(sa.select(accounts.c.id)), "a"*32)

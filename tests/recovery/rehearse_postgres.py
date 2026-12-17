@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore synthetic PG17 data into an independently initialized private cluster.
+"""Restore synthetic PG17 data before and after the private invitation upgrade.
 
 No input DSNs, production data, TCP listeners, hosted credentials or artifacts.
 The source uses the checked-in portfolio migration with a minimal Auth mock;
@@ -14,7 +14,7 @@ from contextlib import ExitStack
 
 from check_encryption import round_trip
 from flask_accounts import (
-    finish_pending_invitation, seed_accounts, seed_invitations,
+    account_snapshot, finish_pending_invitation, seed_accounts, seed_invitations, upgrade_restored,
     verify_accounts, verify_administrator_grant_drift,
 )
 
@@ -110,7 +110,6 @@ def seed(source):
     source.fixture("ALTER ROLE north_signal_migrator LOGIN")
     seed_accounts(source)
     source.fixture("ALTER ROLE north_signal_app LOGIN")
-    verify_administrator_grant_drift(source)
     source.fixture(f"""
         INSERT INTO auth.users VALUES ('{OWNER1}'), ('{OWNER2}');
         INSERT INTO public.paper_portfolios (user_id,portfolios,revision) VALUES
@@ -119,8 +118,7 @@ def seed(source):
     """)
 
 
-def verify(cluster, invitation_rows):
-    verify_accounts(cluster, invitation_rows)
+def verify_portfolios(cluster):
     require(cluster.fixture("SELECT count(*) FROM auth.users;") == "2", "Auth fixture count")
     require(cluster.fixture("SELECT count(*) FROM public.paper_portfolios;") == "2",
             "Portfolio fixture count")
@@ -136,16 +134,42 @@ def verify(cluster, invitation_rows):
         "SELECT count(*) FROM pg_policies WHERE schemaname='public' "
         "AND tablename='paper_portfolios';") == "3", "Portfolio policies missing")
     require(cluster.fixture(
-        "SELECT count(*) FROM pg_policies WHERE schemaname='north_signal' "
-        "AND policyname='north_signal_backend';") == "6", "Private policies missing")
-    require(cluster.fixture(
         "SELECT relrowsecurity FROM pg_class WHERE oid='public.paper_portfolios'::regclass;")
         == "t", "Portfolio RLS disabled")
     cluster.denied("SELECT * FROM public.paper_portfolios;", "anon")
     cluster.denied("SELECT * FROM north_signal.accounts;", "authenticated")
+    cluster.denied("CREATE TABLE north_signal.nope(id int);", "north_signal_app")
+
+
+def verify(cluster, invitation_rows):
+    verify_accounts(cluster, invitation_rows)
+    verify_portfolios(cluster)
+    require(cluster.fixture(
+        "SELECT count(*) FROM pg_policies WHERE schemaname='north_signal' "
+        "AND policyname='north_signal_backend';") == "6", "Private policies missing")
     cluster.denied("SELECT * FROM north_signal.beta_invitations;", "authenticated")
     cluster.denied("DELETE FROM north_signal.beta_invitations WHERE false;", "north_signal_app")
-    cluster.denied("CREATE TABLE north_signal.nope(id int);", "north_signal_app")
+
+
+def restore_into(source, target):
+    dump = source.root / "fixture.dump"
+    source.client("pg_dump", "-Fc", "-f", dump, "fixture")
+    decrypted = round_trip(dump, source.root)
+    print("PASS: AES-256 encrypted PostgreSQL archive and SHA-256 verification")
+    source.stop()
+    target.start()
+    # Logical archives exclude global roles. Recreate only the fixture roles.
+    prepare_project_admin(target)
+    target.fixture("""
+        CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB
+            NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+        CREATE ROLE north_signal_app LOGIN NOSUPERUSER NOCREATEDB
+            NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+    """, "postgres")
+    verify_creator_memberships(target)
+    target.client("pg_restore", "--exit-on-error", "--single-transaction",
+                  "-d", "fixture", decrypted)
+    verify_portfolios(target)
 
 
 def main():
@@ -165,32 +189,21 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ns-recovery-") as temp:
         root = Path(temp)
         with ExitStack() as cleanup:
-            source = Cluster(root / "src", bindir)
-            cleanup.callback(source.stop)
-            source.start()
-            seed(source)
+            previous = Cluster(root / "previous", bindir)
+            source = Cluster(root / "upgraded", bindir)
+            target = Cluster(root / "restored", bindir)
+            for cluster in (previous, source, target):
+                cleanup.callback(cluster.stop)
+            previous.start()
+            seed(previous)
+            verify_portfolios(previous)
+            original = account_snapshot(previous, before_upgrade=True)
+            restore_into(previous, source)
+            upgrade_restored(source, original)
+            verify_administrator_grant_drift(source)
             invitation_rows, pending_code = seed_invitations(source)
             verify(source, invitation_rows)
-            dump = root / "fixture.dump"
-            source.client("pg_dump", "-Fc", "-f", dump, "fixture")
-            decrypted = round_trip(dump, root)
-            print("PASS: AES-256 encrypted PostgreSQL archive and SHA-256 verification")
-            source.stop()
-            target = Cluster(root / "dst", bindir)
-            cleanup.callback(target.stop)
-            target.start()
-            # PostgreSQL logical archives do not include global roles. Recreate
-            # only the known fixture roles in the independently initialized target.
-            prepare_project_admin(target)
-            target.fixture("""
-                CREATE ROLE north_signal_migrator NOLOGIN NOSUPERUSER NOCREATEDB
-                    NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-                CREATE ROLE north_signal_app LOGIN NOSUPERUSER NOCREATEDB
-                    NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-            """, "postgres")
-            verify_creator_memberships(target)
-            target.client("pg_restore", "--exit-on-error", "--single-transaction",
-                          "-d", "fixture", decrypted)
+            restore_into(source, target)
             verify(target, invitation_rows)
             finish_pending_invitation(target, pending_code)
             print("PASS: active and revoked grants, restored local verification mail, "
