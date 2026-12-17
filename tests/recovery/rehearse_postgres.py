@@ -2,8 +2,8 @@
 """Restore synthetic PG17 data before and after the private invitation upgrade.
 
 No input DSNs, production data, TCP listeners, hosted credentials or artifacts.
-The source uses the checked-in portfolio migration with a minimal Auth mock;
-the private account schema is built by the application migrations.
+The source uses the portfolio and intake migrations with a minimal Auth mock.
+The private account schema is built by the application migrations.
 """
 import os
 from pathlib import Path
@@ -12,7 +12,10 @@ import subprocess
 import tempfile
 from contextlib import ExitStack
 
+import psycopg
+
 from check_encryption import round_trip
+from intake import seed_intake, verify_intake
 from flask_accounts import (
     account_snapshot, finish_pending_invitation, seed_accounts, seed_invitations, upgrade_restored,
     verify_accounts, verify_administrator_grant_drift,
@@ -75,6 +78,10 @@ class Cluster:
 
     def fixture(self, statement, user="rehearsal_admin"):
         return self.sql(statement, user, db="fixture")
+
+    def connect(self, *, autocommit=False):
+        return psycopg.connect(host=str(self.sock), port=55432, dbname="fixture",
+                               user="rehearsal_admin", autocommit=autocommit)
 
 
 def prepare_project_admin(cluster):
@@ -151,11 +158,25 @@ def verify(cluster, invitation_rows):
     cluster.denied("DELETE FROM north_signal.beta_invitations WHERE false;", "north_signal_app")
 
 
-def restore_into(source, target):
-    dump = source.root / "fixture.dump"
-    source.client("pg_dump", "-Fc", "-f", dump, "fixture")
-    decrypted = round_trip(dump, source.root)
-    print("PASS: AES-256 encrypted PostgreSQL archive and SHA-256 verification")
+def encrypted_archives(source):
+    """Keep one consistent database snapshot across three separate synthetic archives."""
+    dumps = {}
+    with source.connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        # Auth here is only the two synthetic user IDs and uid() used by the portfolio fixture.
+        for schema in ("north_signal", "auth", "public"):
+            directory = source.root / schema
+            directory.mkdir(mode=0o700)
+            dumps[schema] = directory / "fixture.dump"
+            source.client("pg_dump", "-Fc", "--strict-names", "--schema", schema,
+                          "--snapshot", snapshot, "-f", dumps[schema], "fixture")
+    return {schema: round_trip(dump, dump.parent) for schema, dump in dumps.items()}
+
+
+def restore_into(source, target, intake_rows):
+    archives = encrypted_archives(source)
+    print("PASS: AES-256 and SHA-256 for separate account, mock Auth and public archives")
     source.stop()
     target.start()
     # Logical archives exclude global roles. Recreate only the fixture roles.
@@ -167,9 +188,25 @@ def restore_into(source, target):
             NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
     """, "postgres")
     verify_creator_memberships(target)
-    target.client("pg_restore", "--exit-on-error", "--single-transaction",
-                  "-d", "fixture", decrypted)
+
+    def restore(schema):
+        # initdb supplies public. Restore its contents without trying to create it again.
+        selection = ("--schema", "public") if schema == "public" else ()
+        target.client("pg_restore", "--exit-on-error", "--single-transaction",
+                      *selection, "-d", "fixture", archives[schema])
+
+    restore("north_signal")
+    require(target.fixture("""
+        SELECT to_regclass('north_signal.accounts') IS NOT NULL
+           AND to_regnamespace('auth') IS NULL
+           AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+    """) == "t", "Private archive must restore independently of mock Auth and public data")
+    restore("auth")
+    require(target.fixture("SELECT count(*) FROM auth.users") == "2", "Mock Auth restore failed")
+    restore("public")
     verify_portfolios(target)
+    verify_intake(target, intake_rows)
+    print("PASS: isolated private restore, portfolio ownership and protected waitlist and feedback")
 
 
 def main():
@@ -196,14 +233,16 @@ def main():
                 cleanup.callback(cluster.stop)
             previous.start()
             seed(previous)
+            intake_rows = seed_intake(previous)
+            verify_intake(previous, intake_rows)
             verify_portfolios(previous)
             original = account_snapshot(previous, before_upgrade=True)
-            restore_into(previous, source)
+            restore_into(previous, source, intake_rows)
             upgrade_restored(source, original)
             verify_administrator_grant_drift(source)
             invitation_rows, pending_code = seed_invitations(source)
             verify(source, invitation_rows)
-            restore_into(source, target)
+            restore_into(source, target, intake_rows)
             verify(target, invitation_rows)
             finish_pending_invitation(target, pending_code)
             print("PASS: active and revoked grants, restored local verification mail, "
