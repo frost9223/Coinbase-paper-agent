@@ -7,7 +7,7 @@ open [Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-ag
 Tap **Run workflow**, choose **main**, then tap **Run workflow**. Record the run URL and commit.
 Open **recovery → Synthetic encrypted dump and independent restore**. Check for the
 two encryption results and two isolated restore results, plus rollback, retry,
-invitation access and cleanup.
+permission drift detection, the six-table comparison, invitation access and cleanup.
 A skipped job provides no recovery evidence.
 
 On `main`, this is a separate manual run. Platform checks still invokes the recovery job
@@ -39,9 +39,27 @@ and restores each archive in a separate transaction, stopping at the first error
    permissions and policies survived the rollback. Retry without the fault and check
    that `0004_beta_invitations` has preserved every original row and added an empty
    invitation table. Disable the fixture migration login again.
-3. Issue synthetic invitations, verify access, and restore the second set of archives.
-   Recheck sign-in, session versions, subscription and identity data, mail,
-   billing, quotas, portfolio isolation and denial of unauthorized access.
+3. Issue synthetic invitations and verify access. Capture every field of the five
+   original tables and the invitation table in memory. Restore the second set of
+   archives and compare the six tables before signing in again, since sign-in
+   changes rate-limit counters. Then recheck access and portfolio isolation.
+
+The [PostgreSQL 17 permission check](../tests/recovery/private_permissions.sql)
+runs in a read-only transaction on each source and restored copy. It supplements
+the existing checks of ownership, row policies and application grants.
+
+| Result | Expected in the rehearsal |
+| --- | --- |
+| `tables_checked` | Six at revision 0003 and seven at 0004, including migration history. |
+| `extra_default_grants` | Zero. New tables created by the migrator must not automatically grant privileges to others through global or private schema defaults. |
+| `maintenance_grants` | Zero. Neither the application nor the three client roles may have effective `MAINTAIN` on a private table. |
+
+The rehearsal introduces global and schema defaults, then direct and public
+maintenance grants, in separate transactions that always roll back. Each must
+change the expected count. Only the single catalog query is read-only.
+Keep the grant exercises confined to the disposable clusters. For a separately
+authorized inspection, check the actual migration revision independently.
+Matching counts alone cannot establish the table identities or role configuration.
 
 The [intake rehearsal](../tests/recovery/intake.py) compares every waitlist and feedback
 field in memory, including anonymous responses. Before backup and after each restore,

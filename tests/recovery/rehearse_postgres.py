@@ -22,6 +22,7 @@ from flask_accounts import (
 )
 
 HERE = Path(__file__).resolve().parent
+PRIVATE_PERMISSIONS = (HERE / "private_permissions.sql").read_text()
 MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
 OWNER1 = "00000000-0000-4000-8000-000000000001"
 OWNER2 = "00000000-0000-4000-8000-000000000002"
@@ -158,6 +159,33 @@ def verify(cluster, invitation_rows):
     cluster.denied("DELETE FROM north_signal.beta_invitations WHERE false;", "north_signal_app")
 
 
+def verify_private_permissions(cluster, expected_tables):
+    with cluster.connect() as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        result = conn.execute(PRIVATE_PERMISSIONS).fetchone()
+        require(result == (expected_tables, 0, 0), "Check private table count, default grants and MAINTAIN")
+
+
+def verify_permission_drift(cluster):
+    """Prove the catalog check catches drift in disposable transactions only."""
+    probes = (
+        ("ALTER DEFAULT PRIVILEGES FOR ROLE north_signal_migrator GRANT SELECT ON TABLES TO PUBLIC",
+         (7, 1, 0)),
+        ("ALTER DEFAULT PRIVILEGES FOR ROLE north_signal_migrator IN SCHEMA north_signal "
+         "GRANT INSERT ON TABLES TO authenticated", (7, 1, 0)),
+        ("GRANT MAINTAIN ON north_signal.accounts TO north_signal_app", (7, 0, 1)),
+        ("GRANT MAINTAIN ON north_signal.beta_invitations TO PUBLIC", (7, 0, 4)),
+    )
+    with cluster.connect(autocommit=True) as conn:
+        for statement, expected in probes:
+            with conn.transaction(force_rollback=True):
+                conn.execute(statement)
+                require(conn.execute(PRIVATE_PERMISSIONS).fetchone() == expected,
+                        "Private permission drift went undetected")
+    verify_private_permissions(cluster, 7)
+    print("PASS: detected global and schema defaults, direct and public MAINTAIN grants")
+
+
 def encrypted_archives(source):
     """Keep one consistent database snapshot across three separate synthetic archives."""
     dumps = {}
@@ -174,7 +202,8 @@ def encrypted_archives(source):
     return {schema: round_trip(dump, dump.parent) for schema, dump in dumps.items()}
 
 
-def restore_into(source, target, intake_rows):
+def restore_into(source, target, intake_rows, *, private_tables):
+    verify_private_permissions(source, private_tables)
     archives = encrypted_archives(source)
     print("PASS: AES-256 and SHA-256 for separate account, mock Auth and public archives")
     source.stop()
@@ -204,6 +233,7 @@ def restore_into(source, target, intake_rows):
     restore("auth")
     require(target.fixture("SELECT count(*) FROM auth.users") == "2", "Mock Auth restore failed")
     restore("public")
+    verify_private_permissions(target, private_tables)
     verify_portfolios(target)
     verify_intake(target, intake_rows)
     print("PASS: isolated private restore, portfolio ownership and protected waitlist and feedback")
@@ -237,12 +267,18 @@ def main():
             verify_intake(previous, intake_rows)
             verify_portfolios(previous)
             original = account_snapshot(previous, before_upgrade=True)
-            restore_into(previous, source, intake_rows)
+            restore_into(previous, source, intake_rows, private_tables=6)
             upgrade_restored(source, original)
             verify_administrator_grant_drift(source)
+            verify_permission_drift(source)
             invitation_rows, pending_code = seed_invitations(source)
             verify(source, invitation_rows)
-            restore_into(source, target, intake_rows)
+            # Sign-in changes quota counters. Compare the copies before signing in again.
+            current = account_snapshot(source, before_upgrade=False)
+            restore_into(source, target, intake_rows, private_tables=7)
+            require(account_snapshot(target, before_upgrade=False) == current,
+                    "Second restore changed private records")
+            print("PASS: second restore preserved every field in all six private application tables")
             verify(target, invitation_rows)
             finish_pending_invitation(target, pending_code)
             print("PASS: active and revoked grants, restored local verification mail, "
