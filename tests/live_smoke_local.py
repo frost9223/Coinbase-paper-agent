@@ -139,6 +139,28 @@ def main():
             assert failures == ["the invitation panel is missing"], failures
             print("PASS  The combined check caught a missing invitation panel during the pause.")
 
+            with patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=True):
+                extra = live_smoke.run(origin, 20, executable, None, sample_only=True)
+            failures = [detail for _, status, _, detail in extra.rows if status == "FAIL"]
+            assert failures == ["unexpected invitation panel during the pause"], failures
+            print("PASS  The sample-only check caught unexpectedly enabled invitations.")
+
+            # Links can look correct while the account service is offline.
+            with patch.dict(web.app.config, BETA_INVITE_ONLY=True, SECRET_KEY=None):
+                offline = live_smoke.run(origin, 20, executable, None, invite_only=True)
+            failures = [detail for _, status, _, detail in offline.rows if status == "FAIL"]
+            assert failures == ["/login answered HTTP 503, expected 200"], failures
+            print("PASS  The invitation check caught unavailable sign-in.")
+
+            with (
+                patch.dict(web.app.config, BETA_INVITE_ONLY=True, SAMPLE_ONLY=True),
+                patch.dict(web.app.view_functions, {"account.register": lambda: ("", 302, {"Location": "/login"})}),
+            ):
+                redirect = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
+            failures = [detail for _, status, _, detail in redirect.rows if status == "FAIL"]
+            assert failures == ["/register answered HTTP 302, expected 200"], failures
+            print("PASS  The combined check refused a registration redirect.")
+
             # A 403 still means the guest page tried to load prices.
             with (
                 patch.dict(web.app.config, BETA_INVITE_ONLY=True),

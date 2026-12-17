@@ -13,7 +13,10 @@ import tempfile
 from contextlib import ExitStack
 
 from check_encryption import round_trip
-from flask_accounts import seed_accounts, verify_accounts, verify_administrator_grant_drift
+from flask_accounts import (
+    finish_pending_invitation, seed_accounts, seed_invitations,
+    verify_accounts, verify_administrator_grant_drift,
+)
 
 HERE = Path(__file__).resolve().parent
 MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
@@ -116,8 +119,8 @@ def seed(source):
     """)
 
 
-def verify(cluster):
-    verify_accounts(cluster)
+def verify(cluster, invitation_rows):
+    verify_accounts(cluster, invitation_rows)
     require(cluster.fixture("SELECT count(*) FROM auth.users;") == "2", "Auth fixture count")
     require(cluster.fixture("SELECT count(*) FROM public.paper_portfolios;") == "2",
             "Portfolio fixture count")
@@ -146,6 +149,7 @@ def verify(cluster):
 
 
 def main():
+    require(__debug__, "Account checks require Python assertions")
     require(os.geteuid() != 0, "Must run as an unprivileged OS user")
     require(len(__import__("sys").argv) == 1, "No arguments or database URLs accepted")
     initdb = shutil.which("initdb")
@@ -165,7 +169,8 @@ def main():
             cleanup.callback(source.stop)
             source.start()
             seed(source)
-            verify(source)
+            invitation_rows, pending_code = seed_invitations(source)
+            verify(source, invitation_rows)
             dump = root / "fixture.dump"
             source.client("pg_dump", "-Fc", "-f", dump, "fixture")
             decrypted = round_trip(dump, root)
@@ -186,7 +191,10 @@ def main():
             verify_creator_memberships(target)
             target.client("pg_restore", "--exit-on-error", "--single-transaction",
                           "-d", "fixture", decrypted)
-            verify(target)
+            verify(target, invitation_rows)
+            finish_pending_invitation(target, pending_code)
+            print("PASS: active and revoked grants, restored local verification mail, "
+                  "single-use invitation, sample pause and same-session revocation")
             print("PASS: independent PostgreSQL 17 restoration, portfolio ownership, "
                   "RLS, restricted access and runtime DDL denial")
     print("PASS: disposable clusters and temporary backup files cleaned up")
