@@ -1,7 +1,6 @@
 """Test both TLS transports and the polling mail worker against a loopback relay."""
 
 import os
-import re
 import secrets
 import socket
 import ssl
@@ -17,9 +16,10 @@ from unittest.mock import patch
 
 from aiosmtpd.controller import Controller
 
+from account_flow import ADDRESS, extract_code, register, verify_and_recover
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-ADDRESS = "worker@example.invalid"
 
 
 class Capture:
@@ -39,15 +39,7 @@ def receive_code(sink, subject):
     mail = BytesParser(policy=policy.default).parsebytes(data)
     assert recipients == [ADDRESS] and mail["To"] == ADDRESS
     assert mail["Subject"] == subject
-    code = re.search(r"\b[A-Z2-7]{4}(?:-[A-Z2-7]{4}){2}\b", mail.get_content())
-    assert code, "Missing account code"
-    return code.group()
-
-
-def post(client, path, **fields):
-    with client.session_transaction() as session:
-        fields["csrf"] = session["csrf"]
-    return client.post(path, data=fields)
+    return extract_code(mail.get_content())
 
 
 def check_worker(app, sink):
@@ -59,33 +51,16 @@ def check_worker(app, sink):
     if db.url.get_backend_name() != "sqlite" or db.url.database != str(expected):
         raise RuntimeError("Mail rehearsal requires its temporary SQLite database")
     migrate(db)
-    member = app.test_client()
-    assert member.get("/register").status_code == 200
-    password = secrets.token_urlsafe(24)
-    assert post(member, "/register", email=ADDRESS, password=password).status_code == 303
-    assert b"Verification code" in member.get("/account").data
+    member, password = register(app)
     worker = subprocess.Popen(
         [sys.executable, "-m", "flask", "--app", "web", "deliver-account-mail", "--watch"],
         cwd=ROOT, env={**os.environ, "NORTH_SMTP_PORT": str(app.config["SMTP_PORT"])},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     try:
-        verification = receive_code(sink, "Verify your North Signal email")
-        assert post(member, "/account/email/verify", code=verification).status_code == 303
-        assert b"Email verified." in member.get("/account").data
-        assert b"Paper trading is paused" in member.get("/paper").data
-
-        # A second session asks for a reset after the first delivery has been redeemed.
-        recovery = app.test_client()
-        assert recovery.get("/forgot-password").status_code == 200
-        assert post(recovery, "/forgot-password", email=ADDRESS).status_code == 200
-        reset = receive_code(sink, "Reset your North Signal password")
-        new_password = secrets.token_urlsafe(24)
-        changed = post(recovery, "/reset-password", email=ADDRESS, code=reset, password=new_password)
-        assert changed.status_code == 200 and b"Password changed" in changed.data
-        assert member.get("/account").status_code == 302
-        assert recovery.get("/login").status_code == 200
-        assert post(recovery, "/login", email=ADDRESS, password=new_password).status_code == 303
+        verification, reset, new_password = verify_and_recover(
+            app, member, lambda subject: receive_code(sink, subject)
+        )
         assert worker.poll() is None, "Polling worker exited early"
     finally:
         worker.terminate()

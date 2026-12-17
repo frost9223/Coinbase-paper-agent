@@ -45,6 +45,10 @@ and `/reset-password` directly. An HTTP 503 with “Account email is temporarily
 means the [web app's mail configuration check](../northsignal/auth.py) failed. Sign-in and
 registration can still load when email is offline.
 
+Start with the [offline MailerSend rehearsal](mailersend-sandbox.md). It checks both codes and
+session revocation without contacting a provider. A real Sandbox trial requires separate approval
+and an isolated queue. Hosted delivery still needs its own test.
+
 Before sending any hosted mail, obtain approval for the provider, sender, test mailbox,
 worker and cost. The [account mail instructions](../README.md#account-email-and-migration)
 describe the shared account database and signing key. The web app and worker must use the

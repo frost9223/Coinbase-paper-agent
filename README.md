@@ -89,6 +89,10 @@ A one-shot invocation without `--watch` processes up to 20 eligible messages. Th
 
 ### Optional MailerSend HTTPS account mail
 
+Run `python tests/mailersend_trial.py` for the [offline Sandbox rehearsal](docs/mailersend-sandbox.md).
+It uses a disposable local database and simulated requests. It accepts no arguments or credentials.
+MailerSend Sandbox can send real messages. Obtain separate approval before provider setup or delivery.
+
 For an explicitly approved provider test, use `NORTH_MAIL_MODE=mailersend`, `NORTH_MAIL_FROM` (a sender on the provider-approved domain) and `MAILERSEND_API_TOKEN` (send-email permission, supplied directly through the authorized secret store). Keep the default `off` until approval. Codespaces secrets do not automatically transfer to Render. Never paste tokens into source, logs or the UI. SMTP and local mailbox modes remain available; the API mode does not use SMTP settings.
 
 The worker posts one plaintext account message to the fixed MailerSend HTTPS endpoint with TLS verification, a bounded timeout and redirects disabled. HTTP 202 with a nonempty message ID means the provider accepted the request, not that the recipient received it. A 202 without a message ID (for example, a suppressed recipient) or a network/HTTP failure leaves the job eligible for the existing retry policy. A paused message with an ID is already queued and is not resubmitted. The same code is reused on retry. No provider response body, token, recipient or code is emitted by the failure logger. Do not enable HTTP wire/debug logging in hosted environments.
