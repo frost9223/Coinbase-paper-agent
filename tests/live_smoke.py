@@ -11,7 +11,9 @@ never needs a secret and never writes to the site's database.
 Pass --sample-only to expect NORTH_SAMPLE_ONLY=1 or --invite-only to expect
 NORTH_BETA_INVITE_ONLY=1. Use both while invitations are available and trading
 is paused. Invitation checks open the account and password recovery forms without
-submitting them. These checks cannot verify delivery to a mailbox.
+submitting them. Before invitations, add --account-email offline or available
+to --sample-only to check the expected recovery pages without requesting a code.
+These checks cannot verify delivery to a mailbox.
 """
 
 import argparse
@@ -132,7 +134,34 @@ def check_account_form(page, request, origin, path, button, fields=("Email", "Pa
     expect(submit).to_be_enabled()
 
 
-def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only):
+def check_account_email(page, request, origin, *, offline):
+    check_account_form(page, request, origin, "/login", "Sign in")
+    forgot = page.get_by_role("link", name="Forgot your password?", exact=True)
+    linked = forgot.is_visible() and forgot.get_attribute("href") == "/forgot-password"
+    if offline:
+        assert not forgot.count() and not page.locator('a[href="/forgot-password"]').count(), (
+            "sign-in offers recovery while email should be offline"
+        )
+    check_account_form(page, request, origin, "/register", "Create free account")
+    if offline:
+        # Probe with the API client, keeping every browser 5xx a failure.
+        for path in ("/forgot-password", "/reset-password"):
+            response = request.get(origin + path, timeout=20000, max_redirects=0)
+            assert response.status == 503, f"{path} answered HTTP {response.status}, expected 503"
+            assert "<p>Account email is temporarily unavailable.</p>" in response.text(), (
+                f"{path} did not return the account email notice"
+            )
+        return
+    check_account_form(page, request, origin, "/forgot-password", "Request recovery code",
+                       fields=("Email",))
+    assert linked, "missing password recovery link"
+    link = page.get_by_role("link", name="I already have a code", exact=True)
+    assert link.is_visible() and link.get_attribute("href") == "/reset-password", "missing reset link"
+    check_account_form(page, request, origin, "/reset-password", "Change password",
+                       fields=("Email", "Recovery code", "New password"))
+
+
+def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only, account_email):
     heading = "Paper trading is paused" if sample_only else "Invitation required"
     with report.step(f"{heading} and the simulator is absent"):
         assert page.goto(origin + "/paper").status == 200
@@ -153,12 +182,11 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
                 link = panel.get_by_role("link", name=label, exact=True)
                 expect(link).to_be_visible()
                 expect(link).to_have_attribute("href", path)
-            check_account_form(page, request, origin, "/login", "Sign in")
-            check_account_form(page, request, origin, "/register", "Create free account")
-            check_account_form(page, request, origin, "/forgot-password", "Request recovery code",
-                               fields=("Email",))
-            check_account_form(page, request, origin, "/reset-password", "Change password",
-                               fields=("Email", "Recovery code", "New password"))
+            check_account_email(page, request, origin, offline=False)
+    elif account_email != "auto":
+        offline = account_email == "offline"
+        with report.step("Account email is offline" if offline else "Account email forms are available"):
+            check_account_email(page, request, origin, offline=offline)
     with report.step("Pricing shows the waitlist without submitting it"):
         assert page.goto(origin + "/pricing").status == 200
         signup = page.locator("#early-access form")
@@ -177,7 +205,13 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
             assert response.status == 403, f"{path} answered HTTP {response.status}, expected 403"
 
 
-def run(origin, patience, executable, screenshot, *, sample_only=False, invite_only=False):
+def run(origin, patience, executable, screenshot, *, sample_only=False, invite_only=False, account_email="auto"):
+    if not __debug__:
+        raise RuntimeError("Live checks require Python assertions")
+    if account_email != "auto" and (
+        account_email not in {"offline", "available"} or not sample_only or invite_only
+    ):
+        raise ValueError("Account email checks require sample-only mode with invitations off")
     report = Report()
     problems = []
     with sync_playwright() as pw:
@@ -217,8 +251,9 @@ def run(origin, patience, executable, screenshot, *, sample_only=False, invite_o
 
                 page.on("request", note_feed)
                 check_restricted_guest(report, page, request, origin,
-                                       sample_only=sample_only, invite_only=invite_only)
-                with report.step("No automatic market requests, page errors or HTTP 5xx"):
+                                       sample_only=sample_only, invite_only=invite_only,
+                                       account_email=account_email)
+                with report.step("No automatic market requests, page errors or browser HTTP 5xx"):
                     assert not problems, "; ".join(problems[:5])
                 return report
             with report.step("Open /paper and the page finishes loading"):
@@ -306,17 +341,21 @@ def main():
     parser.add_argument("origin", help="site address, for example https://example.onrender.com")
     parser.add_argument("--sample-only", action="store_true", help="expect NORTH_SAMPLE_ONLY=1")
     parser.add_argument("--invite-only", action="store_true", help="expect NORTH_BETA_INVITE_ONLY=1")
+    parser.add_argument("--account-email", choices=("auto", "offline", "available"), default="auto",
+                        help="check recovery pages during the sample-only pause before invitations")
     parser.add_argument("--wake-seconds", type=float, default=150,
                         help="how long to wait for a sleeping host (default 150)")
     parser.add_argument("--browser-executable", default=os.environ.get("BROWSER_EXECUTABLE"))
     parser.add_argument("--screenshot", default="live-smoke-failure.png",
                         help="where to save a screenshot if a step fails")
     args = parser.parse_args()
+    if args.account_email != "auto" and (not args.sample_only or args.invite_only):
+        parser.error("--account-email offline or available requires --sample-only without --invite-only")
     origin = args.origin.rstrip("/")
     if not origin.startswith(("http://", "https://")):
         parser.error("origin must start with http:// or https://")
     report = run(origin, args.wake_seconds, args.browser_executable, args.screenshot,
-                 sample_only=args.sample_only, invite_only=args.invite_only)
+                 sample_only=args.sample_only, invite_only=args.invite_only, account_email=args.account_email)
     print(report.text(origin))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

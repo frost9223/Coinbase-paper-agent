@@ -45,6 +45,23 @@ and `/reset-password` directly. An HTTP 503 with “Account email is temporarily
 means the [web app's mail configuration check](../northsignal/auth.py) failed. Sign-in and
 registration can still load when email is offline.
 
+To verify this state before enabling invitations, open
+[Live paper-flow check](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/live-smoke.yml).
+Tap **Run workflow**, choose the revision to check, select **Expect sample-only mode** and leave
+**Expect invitation-only mode** unchecked. Under **Account email before invitations**, choose
+the expected state and tap **Run workflow**.
+
+| Choice | Expected result |
+| --- | --- |
+| `auto` | Eight checks. Recovery stays untested while invitations are off. |
+| `offline` | Nine checks. Sign-in and registration work, sign-in omits the recovery link, and each recovery URL returns the specific account email 503 notice. |
+| `available` | Nine checks. All four forms have editable fields and enabled buttons, and the links to request and enter a code are visible. |
+
+The equivalent command for the current pause is
+`python tests/live_smoke.py "$SITE" --sample-only --account-email offline`.
+The check rejects redirects and unrelated 503 pages. It never submits a form. Once invitations
+are enabled, use the default `auto` with the invitation check. It always requires recovery forms.
+
 Start with the [offline MailerSend rehearsal](mailersend-sandbox.md). It checks both codes and
 session revocation without contacting a provider. A real Sandbox trial requires separate approval
 and an isolated queue. Hosted delivery still needs its own test.

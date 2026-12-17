@@ -161,6 +161,11 @@ and synthetic accounts. It never contacts an email provider.
 
 For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Add `--invite-only` when invitations are enabled, including alongside `--sample-only` during the pause. Both invitation modes run nine guest checks. Selecting the expected mode does not change the site.
 
+Before enabling invitations, add `--account-email offline` to the sample-only check to verify
+the intended pause in recovery email. Use `--account-email available` to check the forms after
+approved configuration. Both options run nine checks without requesting a code.
+See the [guest check instructions](docs/invitation-only-beta.md#check-account-email-before-enabling-invitations).
+
 ## Release boundary
 
 The existing Render build command, Gunicorn target and health path are listed below. Apply migrations to an approved persistent account database before enabling hosted signups. The web process does not apply production migrations on startup. Before selling access, the remaining work includes provider-backed Stripe, SMTP and OpenAI acceptance, written market-data rights for the intended audience, customer terms, and an explicitly approved production billing implementation and deployment. Live trading stays outside the product: the owner's terminal program and the owner-only `/live-trade` page are both off by default.
