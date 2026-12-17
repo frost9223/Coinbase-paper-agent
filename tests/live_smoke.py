@@ -10,7 +10,8 @@ never needs a secret and never writes to the site's database.
 
 Pass --sample-only to expect NORTH_SAMPLE_ONLY=1 or --invite-only to expect
 NORTH_BETA_INVITE_ONLY=1. Use both while invitations are available and trading
-is paused. Restricted guest checks never redeem an invitation or submit a form.
+is paused. Invitation checks open the account and password recovery forms without
+submitting them. These checks cannot verify delivery to a mailbox.
 """
 
 import argparse
@@ -113,7 +114,7 @@ def check_legal(report, page, request, origin):
             assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
 
 
-def check_account_form(page, request, origin, path, button):
+def check_account_form(page, request, origin, path, button, fields=("Email", "Password")):
     url = origin + path
     response = request.get(url, timeout=20000, max_redirects=0)
     assert response.status == 200, f"{path} answered HTTP {response.status}, expected 200"
@@ -122,7 +123,7 @@ def check_account_form(page, request, origin, path, button):
     page.goto(url)
     form = page.locator('form[method="post"]')
     assert form.locator('input[name="csrf"][value]:not([value=""])').count() == 1, f"{path} missing CSRF token"
-    for label in ("Email", "Password"):
+    for label in fields:
         field = form.get_by_label(label, exact=True)
         expect(field).to_be_visible()
         expect(field).to_be_editable()
@@ -143,7 +144,7 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
             assert panel.count() == 0, "unexpected invitation panel during the pause"
     check_legal(report, page, request, origin)
     if invite_only:
-        with report.step("The private beta panel links to usable sign-in and registration forms"):
+        with report.step("Private beta sign-in, registration and password recovery forms are available"):
             assert panel.count() == 1, "the invitation panel is missing"
             expect(panel).to_be_visible()
             if sample_only:
@@ -154,6 +155,10 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
                 expect(link).to_have_attribute("href", path)
             check_account_form(page, request, origin, "/login", "Sign in")
             check_account_form(page, request, origin, "/register", "Create free account")
+            check_account_form(page, request, origin, "/forgot-password", "Request recovery code",
+                               fields=("Email",))
+            check_account_form(page, request, origin, "/reset-password", "Change password",
+                               fields=("Email", "Recovery code", "New password"))
     with report.step("Pricing shows the waitlist without submitting it"):
         assert page.goto(origin + "/pricing").status == 200
         signup = page.locator("#early-access form")

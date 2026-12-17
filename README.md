@@ -149,7 +149,11 @@ The Platform checks workflow runs the paper-engine tests on both Node.js 22 and 
 
 Set `BROWSER_EXECUTABLE` to use an existing compatible Chromium binary. To verify an upgrade, set `NORTH_LEGACY_PROJECT` to an unpacked copy of the original repository revision. The test first creates a portfolio in the original app, then switches the same origin to this build, compares exports, exercises fills and settings, and restores the original JSON. It also registers and verifies a test account, resets its password through the local inbox, checks an old browser session, and tests report controls and layout at 320, 390 and 1440 pixels.
 
-The SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate.
+The [SMTP smoke test](tests/smtp_smoke.py) runs a temporary loopback relay with a disposable certificate.
+It checks STARTTLS and implicit TLS. With sample-only and invitation-only modes both enabled, a separate
+`deliver-account-mail --watch` process delivers verification and password reset messages over STARTTLS.
+The web app must accept both codes and invalidate the old session. The test uses temporary SQLite storage
+and synthetic accounts. It never contacts an email provider.
 
 For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Add `--invite-only` when invitations are enabled, including alongside `--sample-only` during the pause. Both invitation modes run nine guest checks. Selecting the expected mode does not change the site.
 

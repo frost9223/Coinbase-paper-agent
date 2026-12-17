@@ -36,12 +36,31 @@ Open **Paper trading** and use **Sign in to North Signal** or **Create an accoun
 
 If a code fails, check the signed-in address and ask the issuer to check status. The form limits attempts by address and client IP. Avoid sharing codes or entering them in URLs or feedback. The verification code and invitation code serve different purposes.
 
+## Check account email before enabling invitations
+
+Keep the sample pause on. Open **Sign in → Forgot your password?** and then **I already have a code**.
+The first page should offer **Request recovery code** and the second **Change password**.
+Both pages can be checked without sending mail. If the link is missing, open `/forgot-password`
+and `/reset-password` directly. An HTTP 503 with “Account email is temporarily unavailable”
+means the [web app's mail configuration check](../northsignal/auth.py) failed. Sign-in and
+registration can still load when email is offline.
+
+Before sending any hosted mail, obtain approval for the provider, sender, test mailbox,
+worker and cost. The [account mail instructions](../README.md#account-email-and-migration)
+describe the shared account database and signing key. The web app and worker must use the
+same settings. Never copy credentials into logs or a support request.
+
+For an approved trial, verify that a new disposable account receives its verification code
+and can use it. Request a password reset in a second browser, redeem that code and check
+that the first browser loses access. Record only the revision, time, delivery results and
+session behavior privately. Leave invitations and checkout disabled throughout this trial.
+
 ## Prepare an approved release
 
 1. Keep sample-only mode enabled. Confirm the environment points to the intended persistent account store and confirm [backup and recovery](phase-2d3-recovery.md), verification email delivery, worker operation, stable session signing and correct proxy settings. Never run hosted migrations as part of web startup.
 2. Deploy the compatible code with invitations disabled before updating an existing private schema. Obtain separate approval for [migration 0004](../migrations/versions/0004_beta_invitations.py). The [private PostgreSQL checks](phase-2d-private-storage.md) accept the exact previous layout while invitations are disabled. Older code may refuse the new schema. The migration adds an empty table and does not enroll existing accounts or waitlist entries.
 3. Confirm restricted grants and row-level security. Once authorized, set `NORTH_BETA_INVITE_ONLY=1` on all web processes while retaining `NORTH_SAMPLE_ONLY=1`. Verify the newly running revision. Use an approved test account for verification and redemption before any tester invitations. The switches do not start a mail worker.
-4. Run `python tests/live_smoke.py "$SITE" --sample-only --invite-only` against the approved origin. The same two options appear in the manual guest workflow. All nine checks should pass. The guest check loads the sign-in and registration forms and rejects redirects, offline pages and missing controls. It never submits a form, requests a code or creates an account. Before invitations are enabled, use `--sample-only` alone. Its eight checks require the invitation panel to be absent.
+4. Run `python tests/live_smoke.py "$SITE" --sample-only --invite-only` against the approved origin. The same two options appear in the manual guest workflow. All nine checks should pass. The guest check opens sign-in, registration and both recovery forms. It rejects redirects, offline pages and missing controls. It never submits a form, requests a code or creates an account. A passing result cannot establish that the worker runs or mail arrives. Before invitations are enabled, use `--sample-only` alone. Its eight checks require the invitation panel to be absent and allow email to be offline.
 5. Keep outside invitations and Coinbase data on hold until [market-data rights](step-4-commercial-readiness.md#market-data-and-outside-access) and the audience are approved. If a later release resumes paper trading, keep the invitation switch enabled and use `--invite-only` alone. Verify that an uninvited account still cannot access history, a tester can use the allowed features and revoking the grant stops new data in the same session.
 
 To pause access, set sample-only mode on and verify it before changing any other switch. Keep the compatible release and schema in place. An earlier build can ignore the invitation switch or reject a migrated database.
