@@ -25,7 +25,7 @@ SHA-256 after decryption, stops the source, and restores into the independent
 target after recreating fixture roles. It checks counts, two-owner isolation,
 portfolio revisions, private schema ownership/RLS, denied client access and
 runtime DDL denial. Only synthetic data is involved. It also checks the account migration revision, synthetic password sign-in,
-session version, subscription entitlement, identity link, mail queue and
+session version, subscription entitlement, identity link, revoked invitation, mail queue and
 billing and quota records before and after restore. Supabase managed
 Auth/Storage, global role backups, hosted TLS and production data restoration
 remain separate acceptance gates.
@@ -47,7 +47,7 @@ remain separate acceptance gates.
    data, plaintext archives, hashes of individual records or credentials in
    GitHub, CI, chat or logs. Stop if available no-cost secure storage is inadequate.
 4. Restore only into an approved isolated environment; reconcile aggregate counts,
-   account IDs, entitlements, session versions, identity links, queued mail and
+   account IDs, entitlements, session versions, identity links, invitation grants and revocations, queued mail and
    portfolio ownership. Do not send provider actions. Agree recovery time and
    recovery point objectives, retention and a maintenance window separately.
 5. Review unapplied provisioning SQL in tests/recovery. Never reuse roles blindly,

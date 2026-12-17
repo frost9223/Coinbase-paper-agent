@@ -435,6 +435,22 @@ th:first-child {
 .auth .eyebrow {
   margin-top: 0;
 }
+.beta-access {
+  border-block: 1px solid var(--line);
+  margin: 1.35rem 0;
+  padding: 1.25rem 0;
+  scroll-margin-top: 1rem;
+}
+.beta-access h2 {
+  font-size: 1.3rem;
+}
+.beta-access input {
+  font-family: var(--mono);
+  min-width: 0;
+}
+.beta-access .notice-ok {
+  font-weight: 650;
+}
 .account-info {
   margin: 1.2rem 0;
 }

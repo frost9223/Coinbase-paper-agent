@@ -55,6 +55,7 @@ def main():
             NORTH_STRIPE_TEST="0",
             NORTH_AI_ENABLED="0",
             NORTH_SAMPLE_ONLY="0",
+            NORTH_BETA_INVITE_ONLY="0",
             NORTH_MAIL_MODE="local",
             SUPABASE_URL="",
             SUPABASE_PUBLISHABLE_KEY="",
@@ -118,14 +119,35 @@ def main():
             assert failures[0][1].startswith("invalid backup")
             print("PASS  A malformed backup was reported as a structured step failure.")
 
-            with patch.dict(web.app.config, SAMPLE_ONLY=True):
-                sample = live_smoke.run(origin, 20, executable, None, sample_only=True)
-            print(sample.text(origin))
-            assert len(sample.rows) == 8 and all(row[1] == "PASS" for row in sample.rows)
-            wrong_mode = live_smoke.run(origin, 20, executable, None, sample_only=True)
-            failures = [detail for _, status, _, detail in wrong_mode.rows if status == "FAIL"]
-            assert failures == ["the simulator is still present"], failures
-            print("PASS  The sample-only check rejected an active simulator.")
+            for sample, invite, steps in ((True, False, 8), (False, True, 9), (True, True, 9)):
+                with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite):
+                    report = live_smoke.run(origin, 20, executable, None,
+                                            sample_only=sample, invite_only=invite)
+                print(report.text(origin))
+                assert len(report.rows) == steps and all(row[1] == "PASS" for row in report.rows)
+
+            for flag in ("sample_only", "invite_only"):
+                wrong_mode = live_smoke.run(origin, 20, executable, None, **{flag: True})
+                failures = [detail for _, status, _, detail in wrong_mode.rows if status == "FAIL"]
+                assert failures == ["the simulator is still present"], failures
+                print(f"PASS  The {flag.replace('_', '-')} check rejected an active simulator.")
+
+            # A paused simulator alone cannot prove that invitations are enabled.
+            with patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False):
+                missing = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
+            failures = [detail for _, status, _, detail in missing.rows if status == "FAIL"]
+            assert failures == ["the invitation panel is missing"], failures
+            print("PASS  The combined check caught a missing invitation panel during the pause.")
+
+            # A 403 still means the guest page tried to load prices.
+            with (
+                patch.dict(web.app.config, BETA_INVITE_ONLY=True),
+                patch.object(web, "PAGE", web.PAGE + "<script>fetch('/quote/BTC-USD')</script>"),
+            ):
+                leak = live_smoke.run(origin, 20, executable, None, invite_only=True)
+            failures = [detail for _, status, _, detail in leak.rows if status == "FAIL"]
+            assert failures == ["unexpected guest feed request to /quote/BTC-USD"], failures
+            print("PASS  The invitation check caught a guest feed request even though it was refused.")
         finally:
             server.shutdown()
     good = outcomes["prices work"]

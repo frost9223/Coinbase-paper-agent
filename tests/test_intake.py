@@ -248,11 +248,11 @@ class SitePageTests(PlatformCase):
     def test_legal_pages_cover_the_essentials(self):
         terms = self.c.get("/terms").get_data(as_text=True)
         for text in ("Paper trading only", "Not financial advice", "not affiliated with",
-                     "Limitation of liability", "Effective December 1, 2026"):
+                     "Limitation of liability", "Effective December 17, 2026", "Keep your code private"):
             self.assertIn(text.lower(), terms.lower())
         privacy = self.c.get("/privacy").get_data(as_text=True)
         for text in ("Early-access list", "Feedback", "don’t sell", "Supabase", "Render", "jsDelivr",
-                     "never the password itself"):
+                     "never the password itself", "Beta invitations", "clear the code hash"):
             self.assertIn(text, privacy)
 
     def test_paper_page_is_branded_and_guides_first_visits(self):

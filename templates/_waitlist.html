@@ -1,9 +1,10 @@
 {#- Early-access sign-up. Include inside {% with waitlist_source="home" %} or "pricing". -#}
 {%- set waitlist_status = request.args.get("waitlist", "") -%}
 <section class="band early-access" id="early-access" aria-labelledby="early-access-heading">
- <div><p class="eyebrow">Early access</p>{% if sample_only %}
+ <div><p class="eyebrow">Early access</p>{% if sample_only or invite_only %}
  <h2 id="early-access-heading">Join the free beta waitlist</h2>
  <p>We’ll email you with updates. Joining the list doesn’t grant access or require payment.</p>
+ {% if invite_only and not beta_accepted %}<p>Already have a code? <a href="{{ url_for('account.overview', _anchor='private-beta') if signed_in else url_for('account.login') }}">{{ 'Enter it in Account' if signed_in else 'Sign in to accept' }}</a>.</p>{% endif %}
  {% else %}
  <h2 id="early-access-heading">Get early access to Premium</h2>
  <p>Premium research isn’t on sale yet. Join the list and we’ll email you when early access opens. Paper trading stays free.</p>

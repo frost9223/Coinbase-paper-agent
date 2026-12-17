@@ -1,10 +1,11 @@
 {% extends "base.html" %}{% block title %}Pricing · North Signal{% endblock %}
-{% if sample_only %}
+{% if sample_only or invite_only %}
 {% set page_description = "Compare planned North Signal features and join the free private beta waitlist. Try Analytics and Strategy Lab with sample data today." %}
 {% else %}
 {% set page_description = "Free paper trading on live BTC and ETH prices, plus a Premium plan for research on historical Coinbase data. Paper trading only — not financial advice." %}
 {% endif %}
 {% block body %}<div class="page-head"><p class="eyebrow">Membership</p><h1>Pricing</h1>{% if sample_only %}<p>The private beta will be free and invitation-only. Today you can use Analytics and Strategy Lab with synthetic data. The comparison below shows the planned features.</p>
+{% elif invite_only %}<p>The free private beta requires an invitation. Anyone can try Analytics and Strategy Lab on synthetic data. Premium subscriptions are closed.</p>
 {% else %}<p>Compare strategies on sample data for free. Premium brings historical Coinbase candles to Analytics and Strategy Lab.</p>{% endif %}</div>
 {% include "_plans.html" %}
 <section class="band" aria-labelledby="compare-heading"><div class="section-title"><h2 id="compare-heading">Compare plans</h2></div>
@@ -28,9 +29,9 @@
 <tr><th scope="row">Price</th><td>$0</td><td>{{ monthly }} / month</td></tr>
 </tbody></table></div></section>
 <section class="band faq"><h2>Pricing questions</h2>
-<details open><summary>Can I buy Premium today?</summary><p>{% if billing_enabled and not sample_only %}Only as a test. Checkout runs in Stripe’s sandbox with test payments, so no real money is charged.{% else %}Not yet. The {{ monthly }} founding price is set, but subscriptions aren’t on sale. Join the early-access list below and we’ll email you when they open.{% endif %}</p></details>
+<details open><summary>Can I buy Premium today?</summary><p>{% if invite_only %}No. The private beta is free. We won’t ask for a payment method.{% elif billing_enabled and not sample_only %}Only as a test. Checkout runs in Stripe’s sandbox with test payments, so no real money is charged.{% else %}Not yet. The {{ monthly }} founding price is set, but subscriptions aren’t on sale. Join the early-access list below and we’ll email you when they open.{% endif %}</p></details>
 <details><summary>Does Premium trade for me or give trading advice?</summary><p>No. Premium lets you analyze historical Coinbase candles and compare strategies on the same data. When enabled, AI explains sample reports only. All trades are simulated.</p></details>
-{% if sample_only %}
+{% if sample_only or invite_only %}
 <details><summary>Does the waitlist guarantee an invitation?</summary><p>No. It signs you up for early-access updates. Trying the synthetic demo requires no account or payment.</p></details>
 {% else %}
 <details><summary>Do I need an account for paper trading?</summary><p>No. The free simulator works without an account and saves your portfolio in this browser. You can sign in on the paper trading page to save it across devices.</p></details>

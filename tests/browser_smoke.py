@@ -16,6 +16,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -35,6 +36,105 @@ def export_backup(page):
     with page.expect_download() as download:
         page.locator("#backup-export").click()
     return json.loads(download.value.path().read_text())
+
+
+def isolated_paper_page(context, origin, paper_row, errors):
+    context.set_default_timeout(6000)
+    context.expose_function("testPaperRow", paper_row)
+    context.add_init_script(path=ROOT / "tests/fixtures/paper_supabase.js")
+    # Block the real SDK and all off-site requests, even if the template changes.
+    context.route(
+        "**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort()
+    )
+    page = context.new_page()
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    return page
+
+
+def sign_in_paper(page, origin, email):
+    panel = page.locator("#paper-account")
+    panel.locator("summary").click()
+    panel.get_by_label("Email address").fill(email)
+    panel.get_by_role("button", name="Send sign-in link").click()
+    expect(panel.get_by_role("status")).to_contain_text("Check your email")
+    page.goto(origin + "/paper?code=fixture")
+    expect(panel.get_by_role("status")).to_contain_text(f"Signed in as {email}.")
+
+
+def check_beta_invitation(app, browser, origin, verified_cookies, errors):
+    """Keep the Flask access checks in the loop, including after revocation."""
+    from live_smoke_local import synthetic_prices
+    from northsignal import invitations
+
+    email = "browser@example.invalid"
+    feeds = []
+    portfolios = []
+
+    def record_feed(request):
+        path = urlsplit(request.url).path
+        if path.startswith(("/market/", "/quote/", "/signal/")):
+            feeds.append(path)
+
+    def restricted(heading):
+        expect(page.locator("h1")).to_have_text(heading)
+        expect(page.locator("#paper-check, #history, #backup-export")).to_have_count(0)
+        assert not feeds, feeds
+        for path in ("/quote/BTC-USD", "/market/BTC-USD", "/signal/BTC-USD", "/backtest?run=1"):
+            assert phone.request.get(origin + path, max_redirects=0).status == 403, path
+
+    with (
+        patch.dict(app.config, BETA_INVITE_ONLY=True, SAMPLE_ONLY=False),
+        patch.dict(os.environ, SUPABASE_URL="https://paper.invalid",
+                   SUPABASE_PUBLISHABLE_KEY="sb_publishable_fixture"),
+        patch("web.public", synthetic_prices), patch("agent.public", synthetic_prices),
+        patch("market.public", synthetic_prices), patch("backtest.public", synthetic_prices),
+        browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as phone,
+    ):
+        page = isolated_paper_page(phone, origin, lambda actor, op, *_: portfolios.append(op), errors)
+        page.on("request", record_feed)
+        assert page.goto(origin + "/paper").ok
+        restricted("Invitation required")
+        # A portfolio sign-in alone cannot unlock the simulator, even with the same email.
+        sign_in_paper(page, origin, email)
+        restricted("Invitation required")
+        page.locator("#paper-sign-out").tap()
+        expect(page.locator("#paper-account form:not([hidden])")).to_have_count(1)
+        for path in ("/analytics", "/strategy-lab"):
+            assert page.goto(origin + path).ok
+            expect(page.locator(".report-heading")).to_contain_text("Synthetic demo")
+
+        phone.add_cookies(verified_cookies)
+        assert page.goto(origin + "/paper").ok
+        restricted("Invitation required")
+        with patch.dict(app.config, SAMPLE_ONLY=True):
+            page.goto(origin + "/account")
+            expect(page.get_by_text("Email verified.", exact=True)).to_be_visible()
+            with app.app_context():
+                code = invitations.issue(email, days=7)
+            try:
+                page.get_by_label("Invitation code").fill(code)
+            except PlaywrightError:
+                # A failed fill can include its argument in Playwright's call log.
+                raise AssertionError("Could not enter the invitation code") from None
+            page.get_by_role("button", name="Accept invitation").tap()
+            expect(page.get_by_text("Invitation accepted", exact=False)).to_be_visible()
+            assert page.goto(origin + "/paper").ok
+            restricted("Paper trading is paused")
+
+        assert page.reload().ok
+        page.get_by_role("button", name="Paper Buy", exact=True).tap()
+        expect(page.locator("#status")).to_contain_text("Paper buy filled.")
+        expect(page.locator("#cash")).to_have_text("$990.00")
+        expect(page.locator("#history li")).to_have_count(1)
+        assert "/quote/BTC-USD" in feeds
+        with app.app_context():
+            invitations.revoke(email)
+        # The same session loses access, including to the just-used quote.
+        assert phone.request.get(origin + "/quote/BTC-USD", max_redirects=0).status == 403
+        feeds.clear()
+        assert page.reload().ok
+        restricted("Invitation required")
+        assert not portfolios, portfolios
 
 
 def check_paper_sync(app, browser, origin, mock_market_data, errors):
@@ -62,27 +162,13 @@ def check_paper_sync(app, browser, origin, mock_market_data, errors):
         return {"revision": rows[actor]["revision"]}
 
     def open_paper(context):
-        context.set_default_timeout(6000)
-        context.expose_function("testPaperRow", paper_row)
-        context.add_init_script(path=ROOT / "tests/fixtures/paper_supabase.js")
-        # Block the real SDK and all off-site requests, even if the template changes.
-        context.route(
-            "**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort()
-        )
-        page = context.new_page()
-        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page = isolated_paper_page(context, origin, paper_row, errors)
         mock_market_data(page)
         page.goto(origin + "/paper")
         return page
 
     def sign_in(page, email):
-        panel = page.locator("#paper-account")
-        panel.locator("summary").click()
-        panel.get_by_label("Email address").fill(email)
-        panel.get_by_role("button", name="Send sign-in link").click()
-        expect(panel.get_by_role("status")).to_contain_text("Check your email")
-        page.goto(origin + "/paper?code=fixture")
-        expect(panel.get_by_role("status")).to_contain_text(f"Signed in as {email}.")
+        sign_in_paper(page, origin, email)
         if not app.config["SAMPLE_ONLY"]:
             expect(page.locator("#paper-storage-note")).to_contain_text("saved to your account")
 
@@ -205,6 +291,7 @@ def run(tmp):
         NORTH_LOCAL_HTTP="1",
         NORTH_STRIPE_TEST="0",
         NORTH_SAMPLE_ONLY="0",
+        NORTH_BETA_INVITE_ONLY="0",
         NORTH_AI_ENABLED="0",
         NORTH_MAIL_MODE="local",
         SUPABASE_URL="",
@@ -355,6 +442,7 @@ def run(tmp):
             expect(trader.get_by_text("Email verified.", exact=True)).to_be_visible()
             signed_in.close()
 
+            check_beta_invitation(app, browser, origin, page.context.cookies(origin), errors)
             page.get_by_role("button", name="Sign out").click()
             page.goto(origin + "/paper")
             assert export_backup(page)["portfolios"] == before["portfolios"]
@@ -468,6 +556,7 @@ def run(tmp):
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
         "account isolation, signed-in paper buy and sell, simulated cross-browser portfolio sync, "
+        "invitation acceptance, sample-only precedence and immediate revocation, "
         "sample-only sign-in and portfolio isolation, waitlist and feedback forms, first-visit guide, "
         "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )

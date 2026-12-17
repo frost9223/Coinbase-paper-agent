@@ -31,6 +31,8 @@ PAGE = """
 {% set page_title = "Paper trading · North Signal" %}
 {% if sample_only %}
 {% set page_description = "Paper trading is paused. Explore North Signal with synthetic sample data or join the waitlist for the free, invitation-only private beta." %}
+{% elif invite_only %}
+{% set page_description = "Paper trading is available by invitation. Sign in with your invited email or explore synthetic sample data." %}
 {% else %}
 {% set page_description = "Paper trade BTC-USD and ETH-USD with $1,000 of simulated cash per pair, live Coinbase prices and simulated fills. Paper trading only — not financial advice." %}
 {% endif %}
@@ -117,7 +119,7 @@ PAGE = """
   .start-here { margin: 1rem 0; border-color: #4f7aa3; }
   .start-here ol { margin: .4rem 0 .8rem; padding-left: 1.3rem; }
   .start-here p { margin: 0 0 .8rem; }
-  {% if sample_only %}
+  {% if not market_open %}
   main { max-width: 46rem; }
   .sample-links { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.25rem; }
   .sample-links a { font-weight: 650; padding: .6rem 0; }
@@ -129,11 +131,30 @@ PAGE = """
 {% include "_disclaimer.html" %}
 <main id="content">
   <header>
-    <h1>{{ "Paper trading is paused" if sample_only else "Paper trading" }}</h1>
+    <h1>{% if sample_only %}Paper trading is paused{% elif g.beta_unavailable %}Beta access unavailable{% elif not market_open %}Invitation required{% else %}Paper trading{% endif %}</h1>
     <a class="feedback-link" href="{{ url_for('intake.feedback', page='paper') }}">Share feedback</a>
   </header>
-  {% if sample_only %}
+  {% if not market_open %}
+  {% if invite_only %}
+  <section class="panel start-here" aria-label="Private beta">
+    {% if g.beta_unavailable %}
+    <p>We couldn’t check your invitation. Try again shortly.</p>
+    {% elif beta_accepted %}
+    <h2>Invitation accepted</h2>
+    <p>Your spot is confirmed. Paper trading is paused for everyone.</p>
+    {% else %}
+    <h2>{{ 'Invitation required' if sample_only else 'Free private beta' }}</h2>
+    <p>Sign in to North Signal with the email that received your invitation. Verify your email and enter the code in Account.</p>
+    <nav class="sample-links" aria-label="Invitation access">
+      {% if signed_in %}<a href="{{ url_for('account.overview', _anchor='private-beta') }}">Enter invitation code</a>
+      {% else %}<a href="{{ url_for('account.login') }}">Sign in to North Signal</a>
+      <a href="{{ url_for('account.register') }}">Create an account</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  {% else %}
   <p>The free private beta is invitation-only. Your saved portfolios stay unchanged.</p>
+  {% endif %}
   <section class="panel start-here" aria-labelledby="sample-heading">
     <h2 id="sample-heading">Explore the sample workspace</h2>
     <p>Use synthetic sample data to study price changes, measure drawdowns and compare strategies.</p>
@@ -167,7 +188,7 @@ PAGE = """
   {% endif %}
   {% if account %}
   <details id="paper-account" class="panel" data-url="{{ account.url }}" data-key="{{ account.key }}">
-    <summary>{{ "Sign in to your account" if sample_only else "Sign in to save across devices" }}</summary>
+    <summary>{% if invite_only and not market_open %}Portfolio sign-in{% elif sample_only %}Sign in to your account{% else %}Sign in to save across devices{% endif %}</summary>
     <form class="manual" hidden>
       <div>
         <label for="paper-email">Email address</label>
@@ -193,7 +214,7 @@ PAGE = """
     <button id="paper-sign-out" type="button" class="secondary" hidden>Sign out</button>
   </details>
   {% endif %}
-  {% if not sample_only %}
+  {% if market_open %}
   <section class="pair-summary" aria-label="Saved paper portfolios">
     {% for pair in products %}
     <div data-pair-summary="{{ pair }}">
@@ -537,7 +558,7 @@ PAGE = """
   {% endif %}
 </main>
 <footer class="ns-footer"><span><strong>North Signal</strong> · Paper trading only — not financial advice. Simulated results don’t predict future returns.</span>{% include "_legal_links.html" %}</footer>
-{% if not sample_only %}
+{% if market_open %}
 <script defer src="{{ url_for('static', filename='start-here.js', v='1') }}"></script>
 {% endif %}
 {% if account %}
@@ -545,7 +566,7 @@ PAGE = """
         integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ"
         crossorigin="anonymous"></script>
 {% endif %}
-{% if not sample_only %}
+{% if market_open %}
 <script type="module" src="{{ script }}"></script>
 {% elif account %}
 <script type="module" src="{{ url_for('static', filename='paper-sign-in.js', v='1') }}"></script>

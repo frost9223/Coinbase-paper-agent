@@ -11,12 +11,14 @@ from werkzeug.security import generate_password_hash
 
 from backtest import backtest
 from northsignal import install, private_db
-from northsignal.db import accounts, identity_links, account_mail, usage, events, migrate
+from northsignal.db import accounts, identity_links, account_mail, beta_invitations, usage, events, migrate
 
 ACCOUNT_ID = "a" * 32
 EMAIL = "restore@example.invalid"
 PASSWORD = "disposable restore fixture"
 SUBJECT = "00000000-0000-4000-8000-000000000009"
+INVITATION = dict(email_digest="c" * 64, code_digest=None, issued_at=120, expires_at=150,
+                  account_id=ACCOUNT_ID, accepted_at=130, revoked_at=140)
 
 
 def socket_engine(cluster, role):
@@ -35,6 +37,7 @@ def seed_accounts(cluster):
                 password_hash=generate_password_hash(PASSWORD), verified_at=123,
                 premium_until=4102444800, session_version=7, stripe_customer="cus_fixture"))
             conn.execute(identity_links.insert().values(account_id=ACCOUNT_ID, issuer="fixture", subject=SUBJECT))
+            conn.execute(beta_invitations.insert().values(**INVITATION))
             conn.execute(account_mail.insert().values(id="b"*32, account_id=ACCOUNT_ID, purpose="verify",
                 session_version=7, expires_at=4102444800, available_at=123, sent=False))
             conn.execute(events.insert().values(id="evt_fixture", processed_at=123))
@@ -72,7 +75,7 @@ def verify_administrator_grant_drift(cluster):
 
 def verify_accounts(cluster):
     revision = cluster.fixture("SELECT version_num FROM north_signal.alembic_version")
-    if revision != "0003_identity_links":
+    if revision != "0004_beta_invitations":
         raise RuntimeError("Account migration revision mismatch")
     runtime = socket_engine(cluster, private_db.APP_ROLE)
     with ExitStack() as cleanup:
@@ -82,6 +85,7 @@ def verify_accounts(cluster):
             private_db.verify_grants(conn)
             link = conn.execute(sa.select(identity_links)).mappings().one()
             assert (link["account_id"], link["issuer"], link["subject"]) == (ACCOUNT_ID, "fixture", SUBJECT)
+            assert conn.execute(sa.select(beta_invitations)).mappings().one() == INVITATION
             mail = conn.execute(sa.select(account_mail)).mappings().one()
             assert (mail["id"], mail["account_id"], mail["session_version"], mail["sent"]) == ("b"*32, ACCOUNT_ID, 7, False)
             assert conn.execute(sa.select(events)).one() == ("evt_fixture", 123)

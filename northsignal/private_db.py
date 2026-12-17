@@ -9,11 +9,13 @@ CLIENT_ROLES = ("anon", "authenticated", "service_role")
 GRANTS = {
     "accounts": "SELECT, INSERT, UPDATE",
     "identity_links": "SELECT, INSERT",
+    "beta_invitations": "SELECT, INSERT, UPDATE",
     "account_mail": "SELECT, INSERT, UPDATE, DELETE",
     "usage_windows": "SELECT, INSERT, UPDATE, DELETE",
     "billing_events": "SELECT, INSERT",
 }
 TABLES = frozenset((*GRANTS, "alembic_version"))
+PRE_BETA_TABLES = TABLES - {"beta_invitations"}
 
 
 class BoundaryError(RuntimeError):
@@ -54,7 +56,7 @@ def role_check(conn, role):
         raise BoundaryError("Unexpected or elevated database role.")
 
 
-def schema_check(conn, *, migration=False):
+def schema_check(conn, *, migration=False, allow_pre_beta=False):
     role_check(conn, MIGRATION_ROLE if migration else APP_ROLE)
     row = conn.execute(sa.text("""
         SELECT pg_catalog.pg_get_userbyid(n.nspowner) AS owner,
@@ -92,6 +94,9 @@ def schema_check(conn, *, migration=False):
     """), {"schema": SCHEMA}):
         raise BoundaryError("Unexpected private database routine or trigger.")
     names = {row["relname"] for row in objects}
+    # The runtime role cannot read alembic_version. Accept the exact 0003 layout
+    # only when invitations are off, and audit all its policies and grants.
+    expected = PRE_BETA_TABLES if allow_pre_beta and names == PRE_BETA_TABLES else TABLES
     policies = conn.execute(sa.text("""
         SELECT tablename, policyname, roles::text AS roles, cmd, qual, with_check
         FROM pg_catalog.pg_policies WHERE schemaname = :schema
@@ -100,12 +105,12 @@ def schema_check(conn, *, migration=False):
            for row in policies):
         raise BoundaryError("Unexpected private database access policy.")
     if not migration and (
-        {row["tablename"] for row in policies} != set(GRANTS)
+        {row["tablename"] for row in policies} != expected - {"alembic_version"}
         or any(row["roles"] != "{north_signal_app}" or row["cmd"] != "ALL"
                or row["qual"] != "true" or row["with_check"] != "true" for row in policies)
     ):
         raise BoundaryError("Private database access policies are not ready.")
-    if not names <= TABLES or (not migration and names != TABLES):
+    if not names <= TABLES or (not migration and names != expected):
         raise BoundaryError("Unexpected or incomplete private database schema.")
     if migration:
         legacy = conn.scalar(sa.text("""
@@ -113,16 +118,18 @@ def schema_check(conn, *, migration=False):
                 SELECT 1 FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
-                AND c.relname IN ('accounts','identity_links','account_mail','usage_windows','billing_events','alembic_version')
+                AND c.relname IN ('accounts','identity_links','account_mail','usage_windows',
+                                  'billing_events','beta_invitations','alembic_version')
             )
         """))
         if legacy:
             raise BoundaryError("Legacy public account tables require a separate reconciliation plan.")
         if names and "alembic_version" not in names:
             raise BoundaryError("Existing private tables have no migration history.")
+    return expected
 
 
-def private_engine(value, *, require_tls=True):
+def private_engine(value, *, require_tls=True, allow_pre_beta=False):
     url = checked_url(value, APP_ROLE, require_tls=require_tls)
     db = sa.create_engine(
         url, pool_pre_ping=True, pool_size=2, max_overflow=0, pool_timeout=5,
@@ -135,8 +142,8 @@ def private_engine(value, *, require_tls=True):
     @sa.event.listens_for(db, "engine_connect")
     def verify(conn):
         try:
-            schema_check(conn)
-            verify_grants(conn)
+            expected = schema_check(conn, allow_pre_beta=allow_pre_beta)
+            verify_grants(conn, expected=expected)
             conn.rollback()
         except Exception:
             conn.rollback()
@@ -185,7 +192,7 @@ def secure_migration(conn):
     verify_grants(conn)
 
 
-def verify_grants(conn):
+def verify_grants(conn, *, expected=TABLES):
     # Explicit grants to unlisted roles must fail even when they do not affect
     # the effective privileges of the four named runtime/client roles today.
     # Every indirect membership path ends in a direct grant of a protected
@@ -267,7 +274,7 @@ def verify_grants(conn):
         WHERE n.nspname='north_signal' AND c.relkind='r'
           AND r.rolname IN ('north_signal_app','anon','authenticated','service_role')
     """)).mappings().all()
-    if len(rows) != len(roles) * len(TABLES) * len(privileges):
+    if len(rows) != len(roles) * len(expected) * len(privileges):
         raise BoundaryError("Private database grant audit is incomplete.")
     for row in rows:
         allowed = (row["rolname"] == APP_ROLE

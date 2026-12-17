@@ -9,7 +9,7 @@ from .db import reserve
 
 pages = Blueprint("research", __name__)
 # Shown on both legal pages. Change it whenever either page changes materially.
-LEGAL_EFFECTIVE = "December 1, 2026"
+LEGAL_EFFECTIVE = "December 17, 2026"
 
 
 @pages.get("/")
@@ -44,8 +44,10 @@ def workspace(lab=False, explanation=False):
         or count not in {"60", "120", "240"}
     ):
         abort(400, description="Choose one of the listed sources, pairs and windows.")
-    if source == "coinbase" and current_app.config["SAMPLE_ONLY"]:
-        return access.sample_notice()
+    if source == "coinbase":
+        refusal = access.market_refusal()
+        if refusal is not None:
+            return refusal
     if (source == "coinbase" or explanation) and not is_premium():
         return render_template(
             "notice.html",
