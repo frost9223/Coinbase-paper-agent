@@ -2,6 +2,28 @@
 
 **Decision recorded.** The planned private beta will be free and invitation-only. No payment details or paid subscriptions will be required. Invitations remain on hold until market-data rights and access controls cover the intended audience. Sample-only mode is off by default. Enable it on each public web process while permission is pending.
 
+## Roadmap evidence as of 2026-12-17
+
+| Item | Evidence and scope |
+| --- | --- |
+| Step 3 paper flow | On December 15, [all 12 live checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/49949251490) passed on the deployed site, including a simulated buy and sell, a limit order, backup, reload and the feedback link. [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/49949124275) also passed on `3bf3d69`. |
+| Step 3 outside trials | On December 17, the owner confirmed that three different outside testers tried the paper flow and provided written feedback. A read-only aggregate check confirmed the records. The feedback stays private. |
+| Step 4 restricted release | [Sample-only mode](https://github.com/frost9223/Coinbase-paper-agent/pull/30) and [invitation controls](https://github.com/frost9223/Coinbase-paper-agent/pull/31) are merged. [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50001315807) passed on `680ee5f` with the separate recovery job skipped. The [eight guest checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50001508163) confirmed the pause, legal pages, waitlist form, synthetic reports and direct refusals. |
+
+Step 3 is complete. Keep the simulator paused while written permission is outstanding.
+Before opening the free beta, follow the [invitation release checklist](invitation-only-beta.md#prepare-an-approved-release),
+including backup, account storage, verification mail and the separately approved migration.
+
+### Local checks on the readiness branch
+
+On December 17, Node 22 and 24 each passed 50 paper-engine tests. The [QA runner](../tests/run_local_qa.py)
+passed 195 tests on SQLite with 32 PostgreSQL-only skips and all 227 on disposable PostgreSQL 16.
+Loopback SMTP, the signed-in browser trade and the [guest check in four modes](../tests/live_smoke_local.py)
+passed. The [encrypted PostgreSQL 17 restore](phase-2d3-recovery.md) preserved the active,
+revoked and pending invitations. A separate local test deliberately admitted a revoked account
+after restore and confirmed that the access check failed. These tests used synthetic accounts
+and a local mailbox. Hosted delivery and recovery still require separate evidence.
+
 ## What the product offers in standard mode
 
 | Area | Current behavior | Evidence |
