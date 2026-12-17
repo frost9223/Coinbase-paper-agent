@@ -11,7 +11,7 @@ from agent import MINUTE, PRODUCTS, parse_strategy_periods, positive, public, si
 from backtest import backtest
 from market import market
 from northsignal import install
-from northsignal import auth, identity
+from northsignal import auth, identity, private_db
 from northsignal.live import live
 from northsignal.live_trade import live_trade
 
@@ -21,6 +21,8 @@ app.register_blueprint(market)
 app.register_blueprint(live)
 app.register_blueprint(live_trade)
 install(app)
+if getenv("RENDER") == "true" and getenv("RENDER_SERVICE_TYPE") == "web":
+    private_db.report_account_store(app.extensions["north_db"], app.config["IDENTITY_URL"])
 
 PAGE = """
 <!doctype html>

@@ -118,6 +118,34 @@ class PrivatePostgresTests(unittest.TestCase):
                 for role in reversed(self.roles):
                     c.exec_driver_sql(f"DROP ROLE IF EXISTS {role}")
 
+    def test_storage_report_waits_for_a_successful_private_checkout(self):
+        # The loopback role uses the real private engine. Only the project
+        # classification is mocked because the fixture is not a hosted service.
+        with patch.object(p, "account_store_status", return_value="same-project"), patch("builtins.print") as out:
+            p.report_account_store(self.runtime, "")
+            out.assert_called_once_with("Account storage check: same-project", flush=True)
+            out.reset_mock()
+            with self.assertRaises(sa.exc.OperationalError):
+                with self.runtime.connect():
+                    pass
+            out.assert_not_called()
+            migrate(self.owner, private=True)
+            for _ in range(2):
+                with self.runtime.connect() as conn:
+                    self.assertFalse(conn.in_transaction())
+            out.assert_called_once_with("Account storage check: private connection verified", flush=True)
+
+    def test_storage_report_cannot_block_startup_or_checkout_if_output_closes(self):
+        migrate(self.owner, private=True)
+        with (
+            patch.object(p, "account_store_status", return_value="same-project"),
+            patch("builtins.print", side_effect=BrokenPipeError) as out,
+        ):
+            p.report_account_store(self.runtime, "")
+            with self.runtime.connect() as conn:
+                self.assertEqual(conn.scalar(sa.select(sa.literal(1))), 1)
+            self.assertEqual(out.call_count, 2)
+
     def test_private_migration_isolated_roles_and_repeatable(self):
         with self.assertRaises(sa.exc.OperationalError):
             with self.runtime.connect():
