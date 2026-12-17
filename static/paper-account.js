@@ -41,7 +41,8 @@ export function cloudPortfolios(client, userId, products) {
     };
 }
 
-export async function setupPaperAccount(products) {
+// Without a simulator, keep only sign-in, linked sessions and sign-out active.
+export async function setupPaperAccount(products = null) {
     const panel = document.querySelector("#paper-account");
     if (!panel) return null;
 
@@ -72,7 +73,9 @@ export async function setupPaperAccount(products) {
             session = null;
         }
     } catch {
-        status.textContent = "Account sign-in is unavailable. You can practice in this browser.";
+        status.textContent = products
+            ? "Account sign-in is unavailable. You can practice in this browser."
+            : "Account sign-in is unavailable. Try again later.";
         return null;
     }
 
@@ -93,8 +96,11 @@ export async function setupPaperAccount(products) {
     if (user) {
         panel.querySelector("summary").textContent = "Paper portfolio account";
         panel.open = true;
-        status.textContent = `Signed in as ${user.email}. Paper trades save to this account.`;
-        document.querySelector("#paper-storage-note").textContent = "Your paper portfolios are saved to your account.";
+        status.textContent = `Signed in as ${user.email}.`;
+        if (products) {
+            status.textContent += " Paper trades save to this account.";
+            document.querySelector("#paper-storage-note").textContent = "Your paper portfolios are saved to your account.";
+        }
         if (bridge) {
             bridge.hidden = false;
             const password = bridge.querySelector("#bridge-password");
@@ -155,7 +161,7 @@ export async function setupPaperAccount(products) {
                 leaving = false;
             }
         });
-        return cloudPortfolios(client, user.id, products);
+        return products ? cloudPortfolios(client, user.id, products) : null;
     }
 
     if (apple) {

@@ -34,7 +34,11 @@ def install(app):
     cents = int(os.environ.get("PREMIUM_MONTHLY_CENTS", "1299"))
     if not 1 <= cents <= 999999:
         raise ValueError("PREMIUM_MONTHLY_CENTS must be between 1 and 999999.")
+    sample_only = os.getenv("NORTH_SAMPLE_ONLY", "0").strip()
+    if sample_only not in {"0", "1"}:
+        raise ValueError("NORTH_SAMPLE_ONLY must be 0 or 1.")
     app.config.update(
+        SAMPLE_ONLY=sample_only == "1",
         SECRET_KEY=secret if len(secret) >= 32 else None,
         SESSION_COOKIE_NAME="north_session",
         SESSION_COOKIE_HTTPONLY=True,
@@ -131,6 +135,7 @@ def install(app):
     def platform_context():
         return dict(
             absolute_url=absolute_url,
+            sample_only=app.config["SAMPLE_ONLY"],
             monthly=f"${Decimal(cents) / 100:,.2f}",
             csrf=auth.csrf_token,
             mail_enabled=account_mail.configured(),
@@ -172,7 +177,8 @@ def install(app):
         return render_template(
             "notice.html",
             title="Accounts temporarily unavailable",
-            message="Try again shortly. You can still open the public simulator.",
+            message=("Try again shortly." if app.config["SAMPLE_ONLY"] else
+                     "Try again shortly. You can still open the public simulator."),
         ), 503
 
     @app.cli.command("db-upgrade")

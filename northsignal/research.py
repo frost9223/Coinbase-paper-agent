@@ -3,7 +3,7 @@ from flask import Blueprint, abort, current_app, g, render_template, request
 
 from agent import PRODUCTS
 
-from . import ai, analytics
+from . import access, ai, analytics
 from .auth import is_premium, require_csrf
 from .db import reserve
 
@@ -44,6 +44,8 @@ def workspace(lab=False, explanation=False):
         or count not in {"60", "120", "240"}
     ):
         abort(400, description="Choose one of the listed sources, pairs and windows.")
+    if source == "coinbase" and current_app.config["SAMPLE_ONLY"]:
+        return access.sample_notice()
     if (source == "coinbase" or explanation) and not is_premium():
         return render_template(
             "notice.html",

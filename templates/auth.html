@@ -7,7 +7,11 @@
 <label>Password<input type="password" name="password" autocomplete="{{ 'new-password' if register else 'current-password' }}" {% if register %}minlength="12"{% endif %} maxlength="128" required></label>
 {% if register %}<small>Use 12 to 128 characters.</small>{% endif %}
 <button>{{ 'Create free account' if register else 'Sign in' }}</button></form>
+{% if not register and session.get('bridge_until') %}
+<p>To create an account{% if mail_enabled %} or set a password{% endif %}, open <a href="{{ url_for('account.overview') }}">Account</a> and choose <strong>Sign out</strong>.{% if mail_enabled %} Then return here and choose <strong>Forgot your password?</strong> to set one.{% endif %}</p>
+{% else %}
 <a class="text-link" href="{{ url_for('account.login' if register else 'account.register') }}">{{ 'Already have an account? Sign in' if register else 'Create a free account' }}</a>
 {% if identity_enabled %}<p><a class="text-link" href="{{ url_for('dashboard') }}">Continue using a linked paper portfolio identity</a></p>{% endif %}
 {% if not register and mail_enabled %}<p><a class="text-link" href="{{ url_for('account.forgot') }}">Forgot your password?</a></p>{% endif %}
+{% endif %}
 </section>{% endblock %}

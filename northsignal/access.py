@@ -4,18 +4,19 @@ An endpoint missing from RULES is refused, so a new page is closed until someone
 gives it a level. Views keep their own checks too; this is the outer gate.
 Data-dependent limits inside a page (Coinbase data on /analytics) stay in the view.
 """
-from flask import abort, g, redirect, render_template, request, url_for
+from flask import abort, current_app, g, jsonify, redirect, render_template, request, url_for
 
 from .auth import is_premium
 
 ANYONE = "anyone"
+MARKET_DATA = "market_data"  # public only when Coinbase paper feeds are enabled
 SIGNED_IN = "signed_in"
 VERIFIED = "verified"
 PREMIUM = "premium"
 WEBHOOK = "webhook"  # authenticated by the provider's signature in the view, never by session
 LIVE_OWNER = "live_owner"  # live pages: the view checks its own password, never the session
 
-LEVELS = (ANYONE, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK, LIVE_OWNER)
+LEVELS = (ANYONE, MARKET_DATA, SIGNED_IN, VERIFIED, PREMIUM, WEBHOOK, LIVE_OWNER)
 
 RULES = {
     # Public pages, simulator and price feeds
@@ -29,10 +30,10 @@ RULES = {
     "research.metrics": ANYONE,  # Coinbase data inside needs Premium (checked in the view)
     "research.lab": ANYONE,  # same
     "dashboard": ANYONE,
-    "backtest.index": ANYONE,
-    "market_signal": ANYONE,
-    "paper_quote": ANYONE,
-    "market.market_snapshot": ANYONE,
+    "backtest.index": MARKET_DATA,
+    "market_signal": MARKET_DATA,
+    "paper_quote": MARKET_DATA,
+    "market.market_snapshot": MARKET_DATA,
     "health": ANYONE,
     "favicon": ANYONE,
     "apple_touch_icon": ANYONE,
@@ -78,6 +79,8 @@ def offline_answer(endpoint):
     """A switched-off feature answers the same way whether or not anyone is signed in."""
     from . import billing, identity  # late import: both modules import auth, as this one does
 
+    if endpoint == "billing.checkout" and current_app.config["SAMPLE_ONLY"]:
+        return 503, "Checkout is closed during the sample preview."
     if endpoint in ("billing.checkout", "billing.portal") and not billing.ready():
         return 503, "Sandbox billing is offline."
     if endpoint in (
@@ -114,6 +117,12 @@ def install(app, rules=None):
         level = table.get(endpoint)
         if level is None:
             abort(403)  # closed by default: no access level declared
+        if level == MARKET_DATA:
+            if not app.config["SAMPLE_ONLY"]:
+                return None
+            if endpoint == "backtest.index":
+                return sample_notice()
+            return jsonify(error="Market data is paused."), 403, {"Cache-Control": "no-store"}
         if level in (ANYONE, WEBHOOK, LIVE_OWNER):
             return None
         offline = offline_answer(endpoint)
@@ -129,6 +138,14 @@ def install(app, rules=None):
                 "account.html", message="Verify your email before starting test checkout."
             ), 403
         return None
+
+
+def sample_notice():
+    return render_template(
+        "notice.html",
+        title="Market data is paused",
+        message="Explore synthetic data in Analytics and Strategy Lab while historical reports and backtests are paused.",
+    ), 403
 
 
 def premium_notice():
