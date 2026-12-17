@@ -1,22 +1,19 @@
 # Phase 2D.3: synthetic backup and recovery acceptance
 
-Platform checks #9 passed at cf15ec9 using a representative private table.
-The expanded rehearsal requires a fresh run on the account-recovery branch.
-
 ## Running the recovery workflow
 
-New workflows that only exist on a development branch cannot be directly manually
-dispatched until present on the default branch. Therefore the existing manual
-Platform checks workflow invokes Backup and Recovery Checks as a local reusable
-workflow at the selected commit. Select phase-2d-account-recovery for the expanded rehearsal only after the
-owner confirms sufficient included Actions minutes for both jobs. No push
-trigger, production secrets, uploaded dumps or hosted database connections.
-The recovery job is branch-restricted, read-only checkout, ten-minute timeout.
-It builds a disposable image from postgres:17-bookworm and public Debian
-packages; the actual rehearsal runs without a network, as an unprivileged
-user with read-only image containing the test and application sources and temporary writable storage. The major
-version is fixed; exact image/package versions are not pinned to immutable
-digests and may change. Review results on the exact commit.
+Once this workflow is on `main` and the owner confirms sufficient included Actions minutes,
+open [Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/recovery-tests.yml).
+Tap **Run workflow**, choose **main**, then tap **Run workflow**. Record the run URL and commit.
+Open **recovery → Synthetic encrypted dump and independent restore**. Check for the
+encryption, invitation, restoration and cleanup results. A skipped job provides no recovery evidence.
+
+On `main`, this is a separate manual run. Platform checks still invokes the recovery job
+only on the two historical Phase 2D branches. Those branches predate invitation storage.
+There is no push trigger. The ten-minute job uses a read-only checkout and uploads no dumps.
+It builds a disposable image from `postgres:17-bookworm` and public packages, then runs
+the rehearsal without network access as an unprivileged user with a read-only image and
+temporary writable storage. Exact image and package versions can change.
 
 The rehearsal creates two independent temporary clusters with private Unix
 sockets and no TCP. It seeds synthetic data using the checked-in portfolio
@@ -24,11 +21,19 @@ migration and a minimal mock of Supabase Auth, plus the application schema creat
 SHA-256 after decryption, stops the source, and restores into the independent
 target after recreating fixture roles. It checks counts, two-owner isolation,
 portfolio revisions, private schema ownership/RLS, denied client access and
-runtime DDL denial. Only synthetic data is involved. It also checks the account migration revision, synthetic password sign-in,
-session version, subscription entitlement, identity link, revoked invitation, mail queue and
-billing and quota records before and after restore. Supabase managed
-Auth/Storage, global role backups, hosted TLS and production data restoration
-remain separate acceptance gates.
+runtime DDL denial. It also checks the account migration revision, synthetic password sign-in,
+session version, subscription entitlement, identity link, mail queue and billing and quota records.
+
+The [account rehearsal](../tests/recovery/flask_accounts.py) issues three synthetic
+invitations and compares every stored field before and after restoration. An invited
+Free account can open the backtest form once the sample pause lifts. A revoked Premium
+account remains blocked. On the restored copy, a pending tester must verify their email
+using the restored mail job before the original invitation works. The code works once,
+the pause still applies, and revocation closes access in the same session.
+
+The signing key exists only in the rehearsal process. The worker delivers to a temporary
+local mailbox. Hosted inbox delivery, production backups, recovery of signing material,
+managed Auth/Storage, global role backups and hosted TLS all need separate verification.
 
 ## Production backup procedure (not authorized for execution)
 

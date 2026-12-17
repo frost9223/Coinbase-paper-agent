@@ -113,6 +113,24 @@ def check_legal(report, page, request, origin):
             assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
 
 
+def check_account_form(page, request, origin, path, button):
+    url = origin + path
+    response = request.get(url, timeout=20000, max_redirects=0)
+    assert response.status == 200, f"{path} answered HTTP {response.status}, expected 200"
+    # Render the exact response checked above without a second request or a redirect.
+    page.route(url, lambda route: route.fulfill(response=response), times=1)
+    page.goto(url)
+    form = page.locator('form[method="post"]')
+    assert form.locator('input[name="csrf"][value]:not([value=""])').count() == 1, f"{path} missing CSRF token"
+    for label in ("Email", "Password"):
+        field = form.get_by_label(label, exact=True)
+        expect(field).to_be_visible()
+        expect(field).to_be_editable()
+    submit = form.get_by_role("button", name=button, exact=True)
+    expect(submit).to_be_visible()
+    expect(submit).to_be_enabled()
+
+
 def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only):
     heading = "Paper trading is paused" if sample_only else "Invitation required"
     with report.step(f"{heading} and the simulator is absent"):
@@ -120,9 +138,12 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
         simulator = page.locator('#paper-check, [data-pair-summary], script[src*="/paper.js"]')
         assert simulator.count() == 0, "the simulator is still present"
         expect(page.locator("h1")).to_have_text(heading)
+        panel = page.get_by_role("region", name="Private beta", exact=True)
+        if not invite_only:
+            assert panel.count() == 0, "unexpected invitation panel during the pause"
+    check_legal(report, page, request, origin)
     if invite_only:
-        with report.step("The private beta panel offers sign-in and registration"):
-            panel = page.get_by_role("region", name="Private beta", exact=True)
+        with report.step("The private beta panel links to usable sign-in and registration forms"):
             assert panel.count() == 1, "the invitation panel is missing"
             expect(panel).to_be_visible()
             if sample_only:
@@ -131,7 +152,8 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
                 link = panel.get_by_role("link", name=label, exact=True)
                 expect(link).to_be_visible()
                 expect(link).to_have_attribute("href", path)
-    check_legal(report, page, request, origin)
+            check_account_form(page, request, origin, "/login", "Sign in")
+            check_account_form(page, request, origin, "/register", "Create free account")
     with report.step("Pricing shows the waitlist without submitting it"):
         assert page.goto(origin + "/pricing").status == 200
         signup = page.locator("#early-access form")
