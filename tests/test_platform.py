@@ -116,14 +116,18 @@ class PlatformCase(unittest.TestCase):
         res = self.c.post("/account/email/verify", data={"csrf": self.csrf("/account"), "code": code})
         self.assertEqual(res.status_code, 303)
 
-    def sandbox(self):
+    def configure_sandbox(self):
         app.config.update(
             BILLING_TEST_ENABLED=True,
             STRIPE_KEY="sk_test_fixture",
             STRIPE_SIGNING_SECRET="whsec_fixture",
             STRIPE_PRICE="price_fixture",
             PUBLIC_ORIGIN="http://localhost:5000",
+            STRIPE_PREVIOUS_PRICES=(),
         )
+
+    def sandbox(self):
+        self.configure_sandbox()
         api = MagicMock()
         mock = patch("northsignal.billing.service", return_value=api)
         mock.start()
@@ -921,6 +925,60 @@ class IdentityTests(PlatformCase):
     def bridge(self):
         with self.c.session_transaction() as session:
             return dict(session)
+
+    def test_bridge_billing_forms_require_password_sign_in(self):
+        self.bridge_session()
+        api = self.sandbox()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(stripe_customer="cus_qa"))
+        actions = (("/", "/billing/checkout"), ("/pricing", "/billing/checkout"),
+                   ("/account", "/billing/portal"))
+        token = self.csrf("/account")
+        for page, action in actions:
+            with self.subTest(page=page):
+                body = self.c.get(page).get_data(as_text=True)
+                self.assertNotIn(f'action="{action}"', body)
+                self.assertRegex(body, r'href="/login">Sign in with your (North Signal )?password</a>')
+                self.assertEqual(self.c.post(action, data={"csrf": token}).status_code, 403)
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+        for page, action in actions:
+            with self.subTest(password_session=page):
+                self.assertIn(f'action="{action}"', self.c.get(page).get_data(as_text=True))
+        self.assertFalse(api.mock_calls)
+
+    def test_bridge_premium_explanation_requires_password_sign_in(self):
+        self.bridge_session()
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().values(premium_until=int(time.time()) + 600))
+        self.assertIn(b"AI explanations are offline", self.c.get("/analytics").data)
+        app.config.update(AI_ENABLED=True, OPENAI_KEY="fixture", OPENAI_MODEL="fixture")
+        body = self.c.get("/analytics").data
+        self.assertNotIn(b'action="/analytics/explain"', body)
+        self.assertIn(b'href="/login">Sign in with your North Signal password', body)
+        with patch("northsignal.ai.explain") as provider:
+            data = dict(csrf=self.csrf("/account"), source="sample", end=analytics.SAMPLE_END)
+            self.assertEqual(self.c.post("/analytics/explain", data=data).status_code, 403)
+            provider.assert_not_called()
+        self.assertEqual(self.password_login(self.c).status_code, 303)
+        self.assertIn(b'action="/analytics/explain"', self.c.get("/analytics").data)
+
+    def test_bridge_password_setup_instructions_follow_mail_availability(self):
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        body = self.c.get("/account").data
+        self.assertIn(b"Sign out first", body)
+        self.assertIn(b"Forgot your password?", body)
+        login = self.c.get("/login").data
+        self.assertIn(b'href="/account">Account</a>', login)
+        self.assertIn(b"Sign out", login)
+        self.assertNotIn(b'href="/forgot-password"', login)
+        self.assertNotIn(b'href="/register"', login)
+        with patch.dict(app.config, MAIL_MODE="off"):
+            for path in ("/account", "/login"):
+                self.assertNotIn(b"Forgot your password?", self.c.get(path).data)
+        self.logout_local()
+        signed_out = self.c.get("/login").data
+        self.assertIn(b'href="/forgot-password"', signed_out)
+        self.assertIn(b'href="/register"', signed_out)
 
     def test_refresh_extends_a_live_session_but_never_past_the_token(self):
         self.bridge_session()

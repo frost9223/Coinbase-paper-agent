@@ -7,6 +7,9 @@ legal pages, checks a price, buys, sells, queues and cancels a limit order, expo
 backup, reloads and opens the feedback form without submitting it. Everything it
 trades is simulated and lives in that browser's own storage, so it never signs in,
 never needs a secret and never writes to the site's database.
+
+Pass --sample-only to expect NORTH_SAMPLE_ONLY=1 and check the paused simulator,
+synthetic reports, waitlist and closed market routes instead of placing trades.
 """
 
 import argparse
@@ -99,7 +102,42 @@ def export_portfolios(page):
     return portfolios
 
 
-def run(origin, patience, executable, screenshot):
+def check_legal(report, page, request, origin):
+    with report.step("Terms, privacy and the paper-only disclaimer are live"):
+        expect(page.locator(".ns-disclaimer")).to_contain_text(
+            "Paper trading only — not financial advice.")
+        for path, heading in (("/terms", "Terms of Use"), ("/privacy", "Privacy Policy")):
+            response = request.get(origin + path, timeout=20000)
+            assert response.ok, f"{path} answered HTTP {response.status}"
+            assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
+
+
+def check_sample_only(report, page, request, origin):
+    with report.step("Paper trading is paused and the simulator is absent"):
+        assert page.goto(origin + "/paper").status == 200
+        simulator = page.locator('#paper-check, [data-pair-summary], script[src*="/paper.js"]')
+        assert simulator.count() == 0, "the simulator is still present"
+        expect(page.locator("h1")).to_have_text("Paper trading is paused")
+    check_legal(report, page, request, origin)
+    with report.step("Pricing shows the waitlist without submitting it"):
+        assert page.goto(origin + "/pricing").status == 200
+        signup = page.locator("#early-access form")
+        expect(signup.get_by_label("Email")).to_be_visible()
+        expect(signup.get_by_role("button", name="Join the list")).to_be_enabled()
+    with report.step("Analytics and Strategy Lab show synthetic reports"):
+        for path in ("/analytics", "/strategy-lab"):
+            assert page.goto(origin + path).status == 200
+            expect(page.locator(".report-heading .tag")).to_have_text("Synthetic demo")
+    with report.step("Market feeds, backtests and Coinbase reports refuse direct access"):
+        for path in (
+            "/quote/BTC-USD", "/signal/BTC-USD", "/market/BTC-USD", "/backtest?run=1",
+            "/analytics?source=coinbase", "/strategy-lab?source=coinbase",
+        ):
+            response = request.get(origin + path, timeout=20000, max_redirects=0)
+            assert response.status == 403, f"{path} answered HTTP {response.status}, expected 403"
+
+
+def run(origin, patience, executable, screenshot, *, sample_only=False):
     report = Report()
     problems = []
     with sync_playwright() as pw:
@@ -129,19 +167,18 @@ def run(origin, patience, executable, screenshot):
             with report.step("Browser icons are served"):
                 image_ok(request, origin, "/favicon.ico", "icon")
                 image_ok(request, origin, "/apple-touch-icon.png", "png")
+            if sample_only:
+                check_sample_only(report, page, request, origin)
+                with report.step("No page errors and no HTTP 5xx during the run"):
+                    assert not problems, "; ".join(problems[:5])
+                return report
             with report.step("Open /paper and the page finishes loading"):
                 assert page.goto(origin + "/paper").ok
                 expect(page.locator("[data-pair-summary]")).to_have_count(2)
                 buy = page.get_by_role("button", name="Paper Buy", exact=True)
                 expect(buy).to_be_enabled()
                 expect(page.locator("#paper-storage-note")).to_contain_text("saved in this browser")
-            with report.step("Terms, privacy and the paper-only disclaimer are live"):
-                expect(page.locator(".ns-disclaimer")).to_contain_text(
-                    "Paper trading only — not financial advice.")
-                for path, heading in (("/terms", "Terms of Use"), ("/privacy", "Privacy Policy")):
-                    response = request.get(origin + path, timeout=20000)
-                    assert response.ok, f"{path} answered HTTP {response.status}"
-                    assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
+            check_legal(report, page, request, origin)
             with report.step("Paper check reads the live price and draws the chart"):
                 page.get_by_role("button", name="Run paper check", exact=True).click()
                 status = page.locator("#status")
@@ -218,6 +255,7 @@ def run(origin, patience, executable, screenshot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin", help="site address, for example https://example.onrender.com")
+    parser.add_argument("--sample-only", action="store_true", help="expect NORTH_SAMPLE_ONLY=1")
     parser.add_argument("--wake-seconds", type=float, default=150,
                         help="how long to wait for a sleeping host (default 150)")
     parser.add_argument("--browser-executable", default=os.environ.get("BROWSER_EXECUTABLE"))
@@ -227,7 +265,8 @@ def main():
     origin = args.origin.rstrip("/")
     if not origin.startswith(("http://", "https://")):
         parser.error("origin must start with http:// or https://")
-    report = run(origin, args.wake_seconds, args.browser_executable, args.screenshot)
+    report = run(origin, args.wake_seconds, args.browser_executable, args.screenshot,
+                 sample_only=args.sample_only)
     print(report.text(origin))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

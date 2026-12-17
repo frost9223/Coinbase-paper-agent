@@ -29,7 +29,11 @@ PAGE = """
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Paper trading · North Signal</title>
 {% set page_title = "Paper trading · North Signal" %}
+{% if sample_only %}
+{% set page_description = "Paper trading is paused. Explore North Signal with synthetic sample data or join the waitlist for the free, invitation-only private beta." %}
+{% else %}
 {% set page_description = "Paper trade BTC-USD and ETH-USD with $1,000 of simulated cash per pair, live Coinbase prices and simulated fills. Paper trading only — not financial advice." %}
+{% endif %}
 {% include "_head.html" %}
 <style>
   * { box-sizing: border-box; }
@@ -113,14 +117,33 @@ PAGE = """
   .start-here { margin: 1rem 0; border-color: #4f7aa3; }
   .start-here ol { margin: .4rem 0 .8rem; padding-left: 1.3rem; }
   .start-here p { margin: 0 0 .8rem; }
+  {% if sample_only %}
+  main { max-width: 46rem; }
+  .sample-links { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.25rem; }
+  .sample-links a { font-weight: 650; padding: .6rem 0; }
+  .sample-links a:first-child { background: #a9d3ff; color: #101927; padding: .6rem 1rem;
+                               border-radius: .5rem; text-decoration: none; }
+  {% endif %}
 </style>
 {% include "_nav.html" %}
 {% include "_disclaimer.html" %}
 <main id="content">
   <header>
-    <h1>Paper trading</h1>
+    <h1>{{ "Paper trading is paused" if sample_only else "Paper trading" }}</h1>
     <a class="feedback-link" href="{{ url_for('intake.feedback', page='paper') }}">Share feedback</a>
   </header>
+  {% if sample_only %}
+  <p>The free private beta is invitation-only. Your saved portfolios stay unchanged.</p>
+  <section class="panel start-here" aria-labelledby="sample-heading">
+    <h2 id="sample-heading">Explore the sample workspace</h2>
+    <p>Use synthetic sample data to study price changes, measure drawdowns and compare strategies.</p>
+    <nav class="sample-links" aria-label="Sample research and early access">
+      <a href="{{ url_for('research.metrics') }}">Open analytics</a>
+      <a href="{{ url_for('research.lab') }}">Explore Strategy Lab</a>
+      <a href="{{ url_for('research.home', _anchor='early-access') }}">Join the waitlist</a>
+    </nav>
+  </section>
+  {% else %}
   <nav class="jump-nav" aria-label="Dashboard sections">
     <a href="#trade-panel">Trade</a>
     <a href="#portfolio-panel">Portfolio</a>
@@ -141,9 +164,10 @@ PAGE = """
     <p>Tried it? <a href="{{ url_for('intake.feedback', page='paper') }}">Tell us how it went</a>. It takes a minute.</p>
     <button type="button" class="secondary" data-start-dismiss>Got it</button>
   </section>
+  {% endif %}
   {% if account %}
   <details id="paper-account" class="panel" data-url="{{ account.url }}" data-key="{{ account.key }}">
-    <summary>Sign in to save across devices</summary>
+    <summary>{{ "Sign in to your account" if sample_only else "Sign in to save across devices" }}</summary>
     <form class="manual" hidden>
       <div>
         <label for="paper-email">Email address</label>
@@ -169,6 +193,7 @@ PAGE = """
     <button id="paper-sign-out" type="button" class="secondary" hidden>Sign out</button>
   </details>
   {% endif %}
+  {% if not sample_only %}
   <section class="pair-summary" aria-label="Saved paper portfolios">
     {% for pair in products %}
     <div data-pair-summary="{{ pair }}">
@@ -509,15 +534,22 @@ PAGE = """
   </section>
   </div>
   </div>
+  {% endif %}
 </main>
 <footer class="ns-footer"><span><strong>North Signal</strong> · Paper trading only — not financial advice. Simulated results don’t predict future returns.</span>{% include "_legal_links.html" %}</footer>
+{% if not sample_only %}
 <script defer src="{{ url_for('static', filename='start-here.js', v='1') }}"></script>
+{% endif %}
 {% if account %}
 <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"
         integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ"
         crossorigin="anonymous"></script>
 {% endif %}
+{% if not sample_only %}
 <script type="module" src="{{ script }}"></script>
+{% elif account %}
+<script type="module" src="{{ url_for('static', filename='paper-sign-in.js', v='1') }}"></script>
+{% endif %}
 """
 
 

@@ -54,6 +54,7 @@ def main():
             NORTH_LOCAL_HTTP="1",
             NORTH_STRIPE_TEST="0",
             NORTH_AI_ENABLED="0",
+            NORTH_SAMPLE_ONLY="0",
             NORTH_MAIL_MODE="local",
             SUPABASE_URL="",
             SUPABASE_PUBLISHABLE_KEY="",
@@ -116,6 +117,15 @@ def main():
             assert failures[0][0] == "Backup download holds both trades"
             assert failures[0][1].startswith("invalid backup")
             print("PASS  A malformed backup was reported as a structured step failure.")
+
+            with patch.dict(web.app.config, SAMPLE_ONLY=True):
+                sample = live_smoke.run(origin, 20, executable, None, sample_only=True)
+            print(sample.text(origin))
+            assert len(sample.rows) == 8 and all(row[1] == "PASS" for row in sample.rows)
+            wrong_mode = live_smoke.run(origin, 20, executable, None, sample_only=True)
+            failures = [detail for _, status, _, detail in wrong_mode.rows if status == "FAIL"]
+            assert failures == ["the simulator is still present"], failures
+            print("PASS  The sample-only check rejected an active simulator.")
         finally:
             server.shutdown()
     good = outcomes["prices work"]

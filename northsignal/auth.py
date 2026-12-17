@@ -58,7 +58,8 @@ def authenticate(mode):
         return render_template(
             "notice.html",
             title="Accounts are offline",
-            message="Paper trading and the sample research workspace are open.",
+            message=("The sample research workspace is open." if current_app.config["SAMPLE_ONLY"] else
+                     "Paper trading and the sample research workspace are open."),
         ), 503
     if request.method == "GET":
         return render_template("auth.html", mode=mode)

@@ -29,6 +29,8 @@ Register, then open the newest `.eml` file in `instance/mailbox/` using your edi
 
 ## Website map
 
+The table describes standard mode. To preview the site without Coinbase paper data, run `NORTH_SAMPLE_ONLY=1 python localdev.py`. This keeps synthetic research and sign-in available while pausing the simulator, market feeds, historical reports, backtests and checkout. Unset or `0` restores public paper feeds. The switch does not enforce an invitation list. See [sample-only mode and rollback](docs/step-4-commercial-readiness.md#sample-only-mode-while-permission-is-pending).
+
 | Path | Purpose | Access |
 | --- | --- | --- |
 | `/` | Product demonstration, plan comparison and FAQ | Public |
@@ -103,6 +105,8 @@ The optional bridge links an existing verified North Signal account to its verif
 
 ## Subscription and AI integrations
 
+The planned private beta is free and invitation-only. Keep checkout disabled. See [Step 4 commercial readiness](docs/step-4-commercial-readiness.md) for the market-data review, access controls and deferred Stripe checks.
+
 **Stripe sandbox.** `northsignal/billing.py` implements hosted subscription Checkout, the customer portal and a signed webhook endpoint. Real charges are disabled in this build. For an approved sandbox integration test, configure `NORTH_STRIPE_TEST=1`, the test secret key, the endpoint signing secret, a test monthly USD Price, and the canonical public origin. Set `PREMIUM_MONTHLY_CENTS` to the Price's unit amount. Checkout verifies the currency, amount, monthly interval and test mode server-side. Configure a sandbox portal that supports cancellation. The account page links to the portal after the first checkout.
 
 Register `POST /billing/webhook` in the test environment for `checkout.session.completed` and `customer.subscription.created`, `updated` and `deleted`. Subscription events trigger a fresh provider lookup. A redirect after checkout grants no entitlement. Replayed events are deduplicated and an active or trialing matching subscription grants access only through its current period. Canceled, past-due and unpaid subscriptions grant no access in this development policy. When changing the founding price, keep older qualifying test Price IDs in `STRIPE_TEST_PREVIOUS_PRICE_IDS` (comma-separated) and set the new checkout price separately. Existing subscriptions keep their contracted test price.
@@ -147,13 +151,15 @@ Set `BROWSER_EXECUTABLE` to use an existing compatible Chromium binary. To verif
 
 The SMTP smoke test runs a temporary relay on loopback and verifies both STARTTLS and implicit TLS using a disposable certificate.
 
+For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Selecting the expected mode does not change the site.
+
 ## Release boundary
 
 The existing Render build command, Gunicorn target and health path are listed below. Apply migrations to an approved persistent account database before enabling hosted signups. The web process does not apply production migrations on startup. Before selling access, the remaining work includes provider-backed Stripe, SMTP and OpenAI acceptance, written market-data rights for the intended audience, customer terms, and an explicitly approved production billing implementation and deployment. Live trading stays outside the product: the owner's terminal program and the owner-only `/live-trade` page are both off by default.
 
 ### Commercial market-data rights
 
-Coinbase’s Market Data Terms, revised August 7, 2026 and reviewed November 20, 2026, limit standard use to personal or internal research. Sections 2 and 3 cover outside users, the display of derived charts and analytics, and AI uses. The public API’s accessibility grants no separate commercial license. A free simulator displaying Coinbase prices is also relevant to this review. Keep this development version private until written permission covers the specific audience and uses, or use a source licensed for them. The home demo is synthetic. The paper simulator, backtester and Coinbase-history reports still access Coinbase data. [Coinbase Market Data Terms](https://www.coinbase.com/legal/market_data)
+Coinbase’s Market Data Terms, revised August 7, 2026 and reviewed November 20, 2026, limit standard use to personal or internal research. Sections 2 and 3 cover outside users, the display of derived charts and analytics, and AI uses. The public API’s accessibility grants no separate commercial license. A free simulator displaying Coinbase prices is also relevant to this review. Keep this development version private until written permission covers the specific audience and uses, or use a source licensed for them. The home demo is synthetic. In standard mode the paper simulator, backtester and Coinbase-history reports access Coinbase data. [Coinbase Market Data Terms](https://www.coinbase.com/legal/market_data)
 
 For a licensing inquiry, describe BTC-USD and ETH-USD historical candles, the data shown in the free simulator, derived price and risk metrics in the paid plan, export and retention needs, and any proposed use of AI. Ask which permissions and fees apply to each use. Coinbase lists `marketdata@coinbase.com` for market-data sales. [Coinbase Data Marketplace](https://help.coinbase.com/en/data-marketplace/getting-started/coinbase-data-marketplace)
 

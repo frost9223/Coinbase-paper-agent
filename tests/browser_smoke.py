@@ -37,12 +37,16 @@ def export_backup(page):
     return json.loads(download.value.path().read_text())
 
 
-def check_paper_sync(browser, origin, mock_market_data, errors):
+def check_paper_sync(app, browser, origin, mock_market_data, errors):
     """Run the real account and ledger code against an in-memory Supabase stand-in."""
     rows = {}
+    blocked_calls = []
 
     def paper_row(actor, operation, filters, values):
         # Only the provider rows are shared. Each profile has its own auth and IndexedDB.
+        if app.config["SAMPLE_ONLY"]:
+            blocked_calls.append("paper_portfolios " + operation)
+            return None
         row = rows.get(actor)
         if operation == "insert":
             assert values["user_id"] == actor and row is None
@@ -79,7 +83,45 @@ def check_paper_sync(browser, origin, mock_market_data, errors):
         expect(panel.get_by_role("status")).to_contain_text("Check your email")
         page.goto(origin + "/paper?code=fixture")
         expect(panel.get_by_role("status")).to_contain_text(f"Signed in as {email}.")
-        expect(page.locator("#paper-storage-note")).to_contain_text("saved to your account")
+        if not app.config["SAMPLE_ONLY"]:
+            expect(page.locator("#paper-storage-note")).to_contain_text("saved to your account")
+
+    def check_sample_only(page):
+        # This tab shares the phone's existing portfolios. Watch for reads as well as writes.
+        def block_feed(route):
+            blocked_calls.append(urlsplit(route.request.url).path)
+            route.abort()
+
+        page.route(re.compile(r"/(market|quote|signal)/"), block_feed)
+        page.expose_function("unexpectedAccess", blocked_calls.append)
+        page.add_init_script("indexedDB.open = () => window.unexpectedAccess('IndexedDB')")
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        assert page.goto(origin + "/paper").ok
+        sign_in(page, "first@example.invalid")
+        expect(page.locator("#paper-check, #history, #backup-export")).to_have_count(0)
+        # A linked-session logout redirects back here with this one-shot marker.
+        page.context.add_cookies([{"name": "north_signed_out", "value": "1", "url": origin}])
+        page.reload()
+        expect(page.locator("#paper-account form:not([hidden])")).to_have_count(1)
+        assert "north_signed_out" not in page.evaluate("document.cookie")
+        sign_in(page, "first@example.invalid")
+        page.locator("#paper-sign-out").tap()
+        expect(page.locator("#paper-account form:not([hidden])")).to_have_count(1)
+        assert page.evaluate("localStorage.getItem('paperEmail')") is None
+
+        for path in ("/analytics", "/strategy-lab"):
+            assert page.goto(origin + path).ok
+            expect(page.locator(".report-heading")).to_contain_text("Synthetic demo")
+        with patch("northsignal.intake.store", return_value="saved") as store:
+            assert page.goto(origin + "/pricing").ok
+            signup = page.locator("#early-access form")
+            signup.get_by_label("Email").fill("sample@example.invalid")
+            signup.get_by_role("button").tap()
+            expect(page.locator("#early-access [role=status]")).to_contain_text("on the early-access list")
+            store.assert_called_once_with("waitlist", {
+                "email": "sample@example.invalid", "source": "pricing", "plan": "unsure",
+            })
+        assert not blocked_calls, blocked_calls
 
     def check_ledger(page, cash, fills, closed=0):
         expect(page.get_by_role("button", name="Paper Buy", exact=True)).to_be_enabled()
@@ -142,6 +184,15 @@ def check_paper_sync(browser, origin, mock_market_data, errors):
         phone.reload()
         check_ledger(phone, "$975.00", 1)
         sign_out(phone, guest)
+
+        # The hold must neither load existing positions nor erase them on sign-out.
+        other.close()
+        phone.goto("about:blank")
+        with patch.dict(app.config, SAMPLE_ONLY=True), mobile.new_page() as sample:
+            check_sample_only(sample)
+        phone.goto(origin + "/paper")
+        check_ledger(phone, "$993.00", 1)
+        assert export_backup(phone)["portfolios"] == guest
         sign_in(phone, "first@example.invalid")
         check_ledger(phone, "$999.88", 2, 1)
         assert export_backup(phone)["portfolios"] == closed
@@ -153,6 +204,7 @@ def run(tmp):
         NORTH_SESSION_SECRET=secrets.token_urlsafe(40),
         NORTH_LOCAL_HTTP="1",
         NORTH_STRIPE_TEST="0",
+        NORTH_SAMPLE_ONLY="0",
         NORTH_AI_ENABLED="0",
         NORTH_MAIL_MODE="local",
         SUPABASE_URL="",
@@ -307,7 +359,7 @@ def run(tmp):
             page.goto(origin + "/paper")
             assert export_backup(page)["portfolios"] == before["portfolios"]
 
-            check_paper_sync(browser, origin, mock_market_data, errors)
+            check_paper_sync(app, browser, origin, mock_market_data, errors)
 
             for width in (1440, 390, 320):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -416,7 +468,7 @@ def run(tmp):
     print(
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
         "account isolation, signed-in paper buy and sell, simulated cross-browser portfolio sync, "
-        "waitlist and feedback forms, first-visit guide, "
+        "sample-only sign-in and portfolio isolation, waitlist and feedback forms, first-visit guide, "
         "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 
