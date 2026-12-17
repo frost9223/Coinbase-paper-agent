@@ -13,6 +13,7 @@ from flask import Flask
 from sqlalchemy.engine import URL
 from werkzeug.security import generate_password_hash
 
+import pre_beta
 from backtest import backtest
 from northsignal import install, invitations, private_db
 from northsignal.db import accounts, identity_links, account_mail, beta_invitations, usage, events, migrate
@@ -29,18 +30,21 @@ SUBJECT = "00000000-0000-4000-8000-000000000009"
 INVITATIONS = sa.select(beta_invitations).order_by(beta_invitations.c.email_digest)
 
 
+def socket_url(cluster, role):
+    # All clusters disable TCP. Use the private socket created by the runner.
+    return URL.create("postgresql+psycopg", username=role, database="fixture",
+                      query={"host": str(cluster.sock), "port": "55432"})
+
+
 def socket_engine(cluster, role):
-    # Both clusters disable TCP; use the private socket created by the runner.
-    url = URL.create("postgresql+psycopg", username=role, database="fixture",
-                     query={"host": str(cluster.sock), "port": "55432"})
-    return sa.create_engine(url, hide_parameters=True,
+    return sa.create_engine(socket_url(cluster, role), hide_parameters=True,
                             execution_options={"schema_translate_map": {None: private_db.SCHEMA}})
 
 
 def seed_accounts(cluster):
-    engine = socket_engine(cluster, private_db.MIGRATION_ROLE)
+    engine = pre_beta.previous_engine(socket_url(cluster, private_db.MIGRATION_ROLE))
     try:
-        migrate(engine, private=True)
+        pre_beta.create_previous_schema(engine)
         with engine.begin() as conn:
             conn.execute(accounts.insert().values(id=ACCOUNT_ID, email=EMAIL,
                 password_hash=generate_password_hash(PASSWORD), verified_at=123,
@@ -56,6 +60,38 @@ def seed_accounts(cluster):
             conn.execute(usage.insert().values(scope="restore-fixture", ends=4102444800, count=3))
     finally:
         engine.dispose()
+
+
+def account_snapshot(cluster, *, before_upgrade):
+    revision = cluster.fixture("SELECT version_num FROM north_signal.alembic_version")
+    assert revision == (pre_beta.PREVIOUS if before_upgrade else pre_beta.CURRENT)
+    runtime = socket_engine(cluster, private_db.APP_ROLE)
+    try:
+        rows = pre_beta.snapshot(runtime, before_upgrade=before_upgrade)
+        assert all(rows.values()), "Every previous account table needs synthetic data"
+        if not before_upgrade:
+            with runtime.connect() as conn:
+                assert conn.execute(INVITATIONS).first() is None, "Upgrade enrolled an existing user"
+        return rows
+    finally:
+        runtime.dispose()
+
+
+def upgrade_restored(cluster, original):
+    """Exercise the actual private upgrade only on the independently restored copy."""
+    assert account_snapshot(cluster, before_upgrade=True) == original, "Restore changed account records"
+    owner = socket_engine(cluster, private_db.MIGRATION_ROLE)
+    cluster.fixture("ALTER ROLE north_signal_migrator LOGIN")
+    try:
+        pre_beta.fail_upgrade(owner)
+        assert account_snapshot(cluster, before_upgrade=True) == original, "Rollback changed account records"
+        print("PASS: populated 0003 restore and failed 0004 upgrade preserved rows, grants and policies")
+        migrate(owner, private=True)
+    finally:
+        owner.dispose()
+        cluster.fixture("ALTER ROLE north_signal_migrator NOLOGIN")
+    assert account_snapshot(cluster, before_upgrade=False) == original, "Upgrade changed account records"
+    print("PASS: 0004 retry preserved all five tables and created an empty invitation table")
 
 
 def verify_administrator_grant_drift(cluster):
@@ -134,7 +170,7 @@ def sign_in(app, email):
 
 def verify_accounts(cluster, invitation_rows):
     revision = cluster.fixture("SELECT version_num FROM north_signal.alembic_version")
-    if revision != "0004_beta_invitations":
+    if revision != pre_beta.CURRENT:
         raise RuntimeError("Account migration revision mismatch")
     with recovery_app(cluster) as app:
         with app.extensions["north_db"].connect() as conn:
