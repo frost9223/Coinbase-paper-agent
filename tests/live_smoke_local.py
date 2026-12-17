@@ -119,8 +119,11 @@ def main():
             assert failures[0][1].startswith("invalid backup")
             print("PASS  A malformed backup was reported as a structured step failure.")
 
-            for sample, invite, steps in ((True, False, 8), (False, True, 9), (True, True, 9)):
-                with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite):
+            for sample, invite, mail, steps in (
+                (True, False, "local", 8), (True, False, "off", 8),
+                (False, True, "local", 9), (True, True, "local", 9),
+            ):
+                with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite, MAIL_MODE=mail):
                     report = live_smoke.run(origin, 20, executable, None,
                                             sample_only=sample, invite_only=invite)
                 print(report.text(origin))
@@ -152,14 +155,23 @@ def main():
             assert failures == ["/login answered HTTP 503, expected 200"], failures
             print("PASS  The invitation check caught unavailable sign-in.")
 
-            with (
-                patch.dict(web.app.config, BETA_INVITE_ONLY=True, SAMPLE_ONLY=True),
-                patch.dict(web.app.view_functions, {"account.register": lambda: ("", 302, {"Location": "/login"})}),
-            ):
-                redirect = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
-            failures = [detail for _, status, _, detail in redirect.rows if status == "FAIL"]
-            assert failures == ["/register answered HTTP 302, expected 200"], failures
-            print("PASS  The combined check refused a registration redirect.")
+            # Signing in and registering can both work without account email.
+            for sample in (False, True):
+                with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=True, MAIL_MODE="off"):
+                    no_mail = live_smoke.run(origin, 20, executable, None, sample_only=sample, invite_only=True)
+                failures = [detail for _, status, _, detail in no_mail.rows if status == "FAIL"]
+                assert failures == ["/forgot-password answered HTTP 503, expected 200"], failures
+            print("PASS  Both invitation checks caught disabled account email.")
+
+            for endpoint, path in (("account.register", "/register"), ("account.reset", "/reset-password")):
+                with (
+                    patch.dict(web.app.config, BETA_INVITE_ONLY=True, SAMPLE_ONLY=True),
+                    patch.dict(web.app.view_functions, {endpoint: lambda: ("", 302, {"Location": "/login"})}),
+                ):
+                    redirect = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
+                failures = [detail for _, status, _, detail in redirect.rows if status == "FAIL"]
+                assert failures == [f"{path} answered HTTP 302, expected 200"], failures
+                print(f"PASS  The combined check refused a redirect from {path}.")
 
             # A 403 still means the guest page tried to load prices.
             with (
