@@ -17,6 +17,11 @@ on:
         description: Expect invitation-only mode (NORTH_BETA_INVITE_ONLY=1)
         type: boolean
         default: false
+      account_email:
+        description: Account email before invitations (select sample-only for offline or available)
+        type: choice
+        default: auto
+        options: [auto, offline, available]
 permissions:
   contents: read
 jobs:
@@ -35,8 +40,10 @@ jobs:
       - name: Paper flow on the live site
         env:
           SITE: ${{ inputs.site }}
+          ACCOUNT_EMAIL: ${{ inputs.account_email || 'auto' }}
         run: >-
           python tests/live_smoke.py "$SITE"
+          --account-email "$ACCOUNT_EMAIL"
           ${{ inputs.sample_only && '--sample-only' || '' }}
           ${{ inputs.invite_only && '--invite-only' || '' }}
       - name: Keep the failure screenshot

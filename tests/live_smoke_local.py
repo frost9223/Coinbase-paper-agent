@@ -46,6 +46,44 @@ def serve(app):
     return server, f"http://127.0.0.1:{server.server_port}"
 
 
+def check_paused_email(app, run, origin, executable):
+    """Distinguish disabled email from an outage without submitting any form."""
+    steps = {"offline": "Account email is offline", "available": "Account email forms are available"}
+    forms = {"/login", "/register", "/forgot-password", "/reset-password"}
+    serve_request = app.wsgi_app
+    requests = []
+
+    def record(environ, start_response):
+        requests.append((environ["REQUEST_METHOD"], environ["PATH_INFO"]))
+        return serve_request(environ, start_response)
+
+    for mode, expected, replacements in (
+        ("off", "offline", {}),
+        ("local", "available", {}),
+        ("off", "available", {}),
+        ("local", "offline", {}),
+        ("off", "offline", {"account.forgot": lambda: ("Service unavailable", 503)}),
+        # Following this redirect would produce the expected offline response.
+        ("off", "offline", {"account.reset": lambda: ("", 302, {"Location": "/forgot-password"})}),
+    ):
+        requests.clear()
+        with (
+            patch.dict(app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False, MAIL_MODE=mode),
+            patch.dict(app.view_functions, replacements),
+            patch.object(app, "wsgi_app", record),
+        ):
+            report = run(origin, 20, executable, None, sample_only=True, account_email=expected)
+        assert all(method == "GET" for method, _ in requests), requests
+        if replacements or (mode == "off") != (expected == "offline"):
+            failures = [name for name, status, _, _ in report.rows if status == "FAIL"]
+            assert failures == [steps[expected]], report.text(origin)
+        else:
+            assert forms <= {path for _, path in requests}, requests
+            assert len(report.rows) == 9 and all(row[1] == "PASS" for row in report.rows), report.text(origin)
+            assert steps[expected] in [row[0] for row in report.rows]
+    print("PASS  Paused email checks used only GET and rejected mismatches, generic 503s and redirects.")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(
@@ -128,6 +166,8 @@ def main():
                                             sample_only=sample, invite_only=invite)
                 print(report.text(origin))
                 assert len(report.rows) == steps and all(row[1] == "PASS" for row in report.rows)
+
+            check_paused_email(web.app, live_smoke.run, origin, executable)
 
             for flag in ("sample_only", "invite_only"):
                 wrong_mode = live_smoke.run(origin, 20, executable, None, **{flag: True})
