@@ -3,6 +3,34 @@
 ## Release boundary
 NORTH_DB_SCHEMA defaults to blank, preserving existing database configuration. Setting it to north_signal requires an explicit verified PostgreSQL connection; no fallback to SQLite. Do not enable this mode, provision roles, change Render settings, or migrate hosted data without separate authorization. Preserve existing public paper_portfolios and its owner-scoped policies, and keep identity/Apple features off. Hosted storage and quota acceptance remain unverified.
 
+## Verify the account database without submitting a form
+
+On a separately approved release, check that the portfolio sign-in project on
+`/paper` matches the intended Supabase project. Compare the project hostname
+privately. Do not share page source, connection settings or screenshots. The
+portfolio client and the Flask account database have independent configuration.
+
+In Render, open the **web service → Logs** and filter for `Account storage check`
+after the new build starts. Match the Gunicorn worker and deployment time to
+the live revision. Ignore output from separate CLI processes. A web
+process compares its installed SQLAlchemy engine to the configured portfolio
+project without opening a connection. Only the following labels appear.
+
+| Result | Meaning |
+| --- | --- |
+| `same-project` | The account engine maps to `north_signal` on the configured portfolio project. This is a configuration match. |
+| `private connection verified` | A normal checkout on that matching engine passed the existing role, schema, policies and grants checks. This line appears once per process on first success. |
+| `different-project` | The recognized account connection names another project. Stop and reconcile the sources. |
+| `sqlite` or `unscoped` | The engine uses SQLite or lacks the private schema mapping. Preserve the actual source before making changes. |
+| `unverified` or no startup result | Project identity remains unknown. Check the deployment, service type and endpoint format privately. |
+
+The comparison recognizes a direct Supabase host or a shared AWS session pooler
+on port 5432 with the application role, verified TLS and the default Postgres
+database. A successful guest check can leave the second line absent. Neither
+message establishes an exact migration revision, restart persistence or a
+recoverable backup. Check those separately before migration. Do not restart
+a service just to collect logs if its storage may be ephemeral.
+
 ## Role and schema proposal
 Before executing any SQL, confirm the approved project's plan, quotas, backups, existing role names, schemas, permissions, role memberships and legacy account data. Confirm north_signal is not exposed by the Data API. Stop on conflicts or uncertain ownership. The [unapplied provisioning proposal](../tests/recovery/provisioning.PROPOSAL.sql) assumes the project's non-superuser `postgres` administrator has CREATEROLE and CREATE on the target database. In PostgreSQL 16 and later, each new protected role has a bootstrap-issued administrative membership back to its creator. The audit permits that membership only for the designated administrator with ADMIN true, SET false and INHERIT false. This administrator is trusted to manage roles. The transaction temporarily grants SET for schema ownership and revokes that separate grant before commit.
 

@@ -1,4 +1,6 @@
 """Opt-in private PostgreSQL boundary. No credentials or hosted writes at import."""
+import re
+
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
@@ -43,6 +45,62 @@ def checked_url(value, role, *, require_tls=True):
         return url
     except (ValueError, TypeError, sa.exc.ArgumentError):
         raise BoundaryError("Private PostgreSQL requires the designated role, session port and verified TLS.") from None
+
+
+def account_store_status(engine, project_url):
+    """Compare the installed engine with the portfolio project without connecting."""
+    if engine.url.get_backend_name() == "sqlite":
+        return "sqlite"
+    mapping = engine.get_execution_options().get("schema_translate_map") or {}
+    if mapping.get(None) != SCHEMA:
+        return "unscoped"
+    project = re.fullmatch(r"https://([a-z0-9]{20})\.supabase\.co", project_url or "")
+    if not project:
+        return "unverified"
+    try:
+        url = checked_url(engine.url, APP_ROLE)
+    except BoundaryError:
+        return "unverified"
+    if url.database != "postgres":
+        return "unverified"
+    # Direct connections identify the project in the host. Shared session
+    # poolers select it through the role suffix, never the regional host.
+    direct = re.fullmatch(r"db\.([a-z0-9]{20})\.supabase\.co", url.host)
+    if direct and url.username == APP_ROLE:
+        target = direct[1]
+    elif re.fullmatch(r"aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com", url.host):
+        target = url.username.partition(".")[2]
+        if not re.fullmatch(r"[a-z0-9]{20}", target):
+            return "unverified"
+    else:
+        return "unverified"
+    return "same-project" if target == project[1] else "different-project"
+
+
+def report_account_store(engine, project_url):
+    """Emit fixed labels only. Leave connection timing to the application."""
+    def emit(label):
+        try:
+            print(f"Account storage check: {label}", flush=True)
+        except (OSError, ValueError):
+            # A closed output stream must not interrupt startup or a checkout.
+            pass
+
+    status = account_store_status(engine, project_url)
+    emit(status)
+    if status != "same-project":
+        return
+
+    # private_engine installed its role, RLS and grant checks first. A failed
+    # check aborts checkout before this listener can signal a usable connection.
+    reported = False
+
+    @sa.event.listens_for(engine, "engine_connect")
+    def checked(conn):
+        nonlocal reported
+        if not reported:
+            reported = True
+            emit("private connection verified")
 
 
 def role_check(conn, role):
