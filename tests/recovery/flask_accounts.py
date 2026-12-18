@@ -71,7 +71,7 @@ def account_snapshot(cluster, *, before_upgrade):
         assert all(rows.values()), "Every previous account table needs synthetic data"
         if not before_upgrade:
             with runtime.connect() as conn:
-                assert conn.execute(INVITATIONS).first() is None, "Upgrade enrolled an existing user"
+                rows[beta_invitations.name] = conn.execute(INVITATIONS).all()
         return rows
     finally:
         runtime.dispose()
@@ -90,7 +90,10 @@ def upgrade_restored(cluster, original):
     finally:
         owner.dispose()
         cluster.fixture("ALTER ROLE north_signal_migrator NOLOGIN")
-    assert account_snapshot(cluster, before_upgrade=False) == original, "Upgrade changed account records"
+    upgraded = account_snapshot(cluster, before_upgrade=False)
+    invitation_rows = upgraded.pop(beta_invitations.name)
+    assert not invitation_rows, "Upgrade enrolled an existing user"
+    assert upgraded == original, "Upgrade changed account records"
     print("PASS: 0004 retry preserved all five tables and created an empty invitation table")
 
 
