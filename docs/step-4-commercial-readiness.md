@@ -2,7 +2,7 @@
 
 **Decision recorded.** The planned private beta will be free and invitation-only. No payment details or paid subscriptions will be required. Invitations remain on hold until market-data rights and access controls cover the intended audience. Sample-only mode is off by default. Enable it on each public web process while permission is pending.
 
-## Roadmap evidence as of 2026-12-17
+## Roadmap evidence as of 2026-12-18
 
 | Item | Evidence and scope |
 | --- | --- |
@@ -15,6 +15,8 @@
 | Step 4 email rehearsal | [PR #35](https://github.com/frost9223/Coinbase-paper-agent/pull/35) rehearsed verification and reset with two simulated requests. See the [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50131991805), [standalone recovery run](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50131992320) and [sample-only guest check](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50132136036) for `023c238`. Email remains offline pending separate approval. |
 | Step 4 recovery page verification | [PR #36](https://github.com/frost9223/Coinbase-paper-agent/pull/36) deployed as `8d4072d`. [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50133366151) and the [separate recovery workflow](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50133365468) passed. The [nine guest checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50133543577) verified the sample-only pause, working account forms and the intended offline notice on both recovery URLs. No code was requested. |
 | Step 4 intake recovery | [PR #37](https://github.com/frost9223/Coinbase-paper-agent/pull/37) deployed as `164cb4a`. [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50155217877) passed. The [recovery workflow](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50155217212) verified separate synthetic archives and two restores with waitlist and feedback protections. The [nine guest checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50165331210) verified the pause and offline email. Guest checks cannot establish the active [account database](phase-2d-private-storage.md#verify-the-account-database-without-submitting-a-form). |
+| Step 4 storage verification | [PR #38](https://github.com/frost9223/Coinbase-paper-agent/pull/38) deployed as `96fd428`. The [nine guest checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50192109831) passed. The [private log guide](phase-2d-private-storage.md#verify-the-account-database-without-submitting-a-form) explains the separate configuration and connection checks. |
+| Step 4 account restore | [PR #39](https://github.com/frost9223/Coinbase-paper-agent/pull/39) deployed as `9e61ff3`. [Platform checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50192313321) and all [nine guest checks](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50192409283) passed with the simulator paused and email offline. The separate [PostgreSQL 17 rehearsal](https://github.com/frost9223/Coinbase-paper-agent/actions/runs/50192312573) checked permissions and compared all six private application tables after restoring synthetic data. |
 
 Step 3 is complete. Keep the simulator paused while written permission is outstanding.
 Before opening the free beta, follow the [invitation release checklist](invitation-only-beta.md#prepare-an-approved-release),

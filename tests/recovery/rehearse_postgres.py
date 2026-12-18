@@ -15,6 +15,7 @@ from contextlib import ExitStack
 import psycopg
 
 from check_encryption import round_trip
+from intake import MIGRATION as INTAKE_MIGRATION
 from intake import seed_intake, verify_intake
 from flask_accounts import (
     account_snapshot, finish_pending_invitation, seed_accounts, seed_invitations, upgrade_restored,
@@ -23,7 +24,9 @@ from flask_accounts import (
 
 HERE = Path(__file__).resolve().parent
 PRIVATE_PERMISSIONS = (HERE / "private_permissions.sql").read_text()
-MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
+PORTFOLIO_MIGRATION = HERE.parents[1] / "supabase/migrations/20261123002147_add_paper_portfolios.sql"
+PUBLIC_TABLES = ("paper_portfolios", "waitlist", "feedback")
+PUBLIC_SEQUENCES = ("waitlist_id_seq", "feedback_id_seq")
 OWNER1 = "00000000-0000-4000-8000-000000000001"
 OWNER2 = "00000000-0000-4000-8000-000000000002"
 
@@ -111,7 +114,7 @@ def seed(source):
         $$;
         GRANT USAGE ON SCHEMA auth TO authenticated;
     """)
-    source.fixture(MIGRATION.read_text())
+    source.fixture(PORTFOLIO_MIGRATION.read_text())
     prepare_project_admin(source)
     source.fixture((HERE / "provisioning.PROPOSAL.sql").read_text(), "postgres")
     verify_creator_memberships(source)
@@ -186,8 +189,24 @@ def verify_permission_drift(cluster):
     print("PASS: detected global and schema defaults, direct and public MAINTAIN grants")
 
 
+def verify_public_archive(source, dump):
+    """Check the actual archive before encryption, independent of restore filters."""
+    listing = source.run("pg_restore", "--list", dump).stdout
+    # Ignore the dump ID, catalog OIDs and owner. Reject extra or duplicate entries.
+    entries = [" ".join(line.split()[3:-1]) for line in listing.splitlines()
+               if line.strip() and not line.startswith(";")]
+    expected = [f"TABLE DATA public {table}" for table in PUBLIC_TABLES]
+    expected.extend(f"SEQUENCE SET public {seq}" for seq in PUBLIC_SEQUENCES)
+    require(sorted(entries) == sorted(expected), "Unexpected public archive contents")
+
+
 def encrypted_archives(source):
-    """Keep one consistent database snapshot across three separate synthetic archives."""
+    """Share a snapshot across the archives. Keep writers idle for sequence state."""
+    # Model another application using the same schema on each source cluster.
+    source.fixture("""
+        CREATE TABLE public.unrelated (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+        INSERT INTO public.unrelated DEFAULT VALUES;
+    """)
     dumps = {}
     with source.connect() as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -197,8 +216,14 @@ def encrypted_archives(source):
             directory = source.root / schema
             directory.mkdir(mode=0o700)
             dumps[schema] = directory / "fixture.dump"
-            source.client("pg_dump", "-Fc", "--strict-names", "--schema", schema,
+            selection = ["--schema", schema]
+            if schema == "public":
+                selection = ["--data-only", "--no-large-objects"]
+                selection.extend(f"--table=public.{name}" for name in PUBLIC_TABLES + PUBLIC_SEQUENCES)
+            source.client("pg_dump", "-Fc", "--strict-names", *selection,
                           "--snapshot", snapshot, "-f", dumps[schema], "fixture")
+            if schema == "public":
+                verify_public_archive(source, dumps[schema])
     return {schema: round_trip(dump, dump.parent) for schema, dump in dumps.items()}
 
 
@@ -219,10 +244,8 @@ def restore_into(source, target, intake_rows, *, private_tables):
     verify_creator_memberships(target)
 
     def restore(schema):
-        # initdb supplies public. Restore its contents without trying to create it again.
-        selection = ("--schema", "public") if schema == "public" else ()
         target.client("pg_restore", "--exit-on-error", "--single-transaction",
-                      *selection, "-d", "fixture", archives[schema])
+                      "-d", "fixture", archives[schema])
 
     restore("north_signal")
     require(target.fixture("""
@@ -232,7 +255,15 @@ def restore_into(source, target, intake_rows, *, private_tables):
     """) == "t", "Private archive must restore independently of mock Auth and public data")
     restore("auth")
     require(target.fixture("SELECT count(*) FROM auth.users") == "2", "Mock Auth restore failed")
+    # Rebuild foreign keys, policies, grants and intake triggers from reviewed SQL.
+    target.fixture(PORTFOLIO_MIGRATION.read_text())
+    target.fixture(INTAKE_MIGRATION.read_text())
     restore("public")
+    require(target.fixture("""
+        SELECT to_regclass('public.unrelated') IS NULL
+           AND to_regclass('public.unrelated_id_seq') IS NULL
+    """) == "t", "Unrelated public objects were restored")
+    print("PASS: public archive contained only three application tables and two identity sequences")
     verify_private_permissions(target, private_tables)
     verify_portfolios(target)
     verify_intake(target, intake_rows)
