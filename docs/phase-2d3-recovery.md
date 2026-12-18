@@ -6,7 +6,7 @@ After confirming sufficient included Actions minutes and the intended revision o
 open [Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/recovery-tests.yml).
 Tap **Run workflow**, choose **main**, then tap **Run workflow**. Record the run URL and commit.
 Open **recovery → Synthetic encrypted dump and independent restore**. Check for the
-two encryption results and two isolated restore results, plus rollback, retry,
+two encryption results, two public archive checks and two isolated restores, plus rollback, retry,
 permission drift detection, the six-table comparison, invitation access and cleanup.
 A skipped job provides no recovery evidence.
 
@@ -20,7 +20,8 @@ temporary writable storage. Exact image and package versions can change.
 The [PostgreSQL 17 rehearsal](../tests/recovery/rehearse_postgres.py) uses three
 independent temporary clusters, private Unix sockets and no TCP. For each transfer
 it exports a single read-only PostgreSQL snapshot. Three `pg_dump` processes share that
-snapshot so that all three archives represent the same point in time. Each has its
+snapshot for the rows. The fixture keeps writers idle because PostgreSQL sequence
+advances are outside the snapshot. Each archive has its
 own temporary passphrase, AES-256 encryption and SHA-256 check after decryption.
 The source stops before the target starts. The runner recreates the fixture roles
 and restores each archive in a separate transaction, stopping at the first error.
@@ -29,7 +30,24 @@ and restores each archive in a separate transaction, stopping at the first error
 | --- | --- |
 | 1. Private accounts | `north_signal` restores independently into a fresh database. Mock Auth and public tables must still be absent. |
 | 2. Mock Auth | Two synthetic user IDs and a helper for ownership policies. This fixture cannot back up hosted identities. |
-| 3. Public data | Portfolios, waitlist, feedback and their protections. PostgreSQL already provides the public schema, so restore only its contents. |
+| 3. Public data | Recreate the three application tables from the checked-in migrations. Restore the rows and both identity sequences. |
+
+Before each dump the fixture creates an unrelated public table with a row and an
+identity sequence. The public export selects only `paper_portfolios`, `waitlist`,
+`feedback`, `waitlist_id_seq` and `feedback_id_seq`. Before encryption the runner
+checks the archive listing for exactly three table data entries and two sequence
+values. Missing, duplicate or additional entries fail the run.
+
+Once mock Auth is available, the runner applies the [portfolio](../supabase/migrations/20261123002147_add_paper_portfolios.sql)
+and [intake](../supabase/migrations/20261201235000_add_waitlist_and_feedback.sql)
+migrations to the fresh target. They supply foreign keys, policies, grants and
+intake triggers. The runner restores the entire data archive without filtering it
+and checks that the unrelated table and sequence are absent. This tests recovery
+against those exact definitions. Any hosted schema changes need separate review.
+The fixture loads two waitlist entries and four feedback entries. The intake
+triggers run during the load. A restore with 20 recent submissions in one table
+can reject subsequent rows, so rehearse the expected volume and timing in
+isolation before relying on this procedure.
 
 1. Start at `0003_identity_links` with synthetic data in all five application tables,
    the portfolio and intake migrations and a minimal Supabase Auth fixture. Verify
@@ -62,9 +80,11 @@ authorized inspection, check the actual migration revision independently.
 Matching counts alone cannot establish the table identities or role configuration.
 
 The [intake rehearsal](../tests/recovery/intake.py) compares every waitlist and feedback
-field in memory, including anonymous responses. Before backup and after each restore,
-it checks the next identity values, row-level security, and insert permissions on just
-the form columns for both anonymous and signed-in clients. Each must be unable to
+field in memory, including anonymous responses. Both identity sequences deliberately
+advance past the largest saved ID. A restore that resets them to that ID must fail.
+Before backup and after each restore, the test checks sequence state, row-level security
+and insert permissions on just the form columns for both anonymous and signed-in
+clients. Each must be unable to
 read, edit or delete submissions. Within a rolled-back transaction each table must
 accept submissions up to 20 in the current minute and refuse the next with `PT429`.
 
@@ -94,8 +114,9 @@ managed Auth/Storage, global role backups and hosted TLS all need separate verif
    For SQLite use a consistent online backup, not a live filesystem copy.
    For PostgreSQL, scope the private archive to the account schema. Approve a
    separate inventory of public tables, sequences, functions, triggers, policies and
-   grants. The rehearsal assumes a disposable database with only project objects.
-   Never copy its whole public schema or mock Auth procedure to a hosted project.
+   grants. Compare the live definitions with the reviewed migrations and account for
+   any differences. Confirm the write freeze covers inserts and sequence changes.
+   Never export the whole public schema or reuse the mock Auth procedure on a hosted project.
    Keep managed Auth/Storage metadata, objects and signing configuration in
    their separately approved backup scopes. Do not obtain credentials here.
 3. With separately approved maintenance and export access, take consistent

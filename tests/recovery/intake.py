@@ -13,8 +13,11 @@ FORM_COLUMNS = {
 
 
 def _snapshot(conn):
-    return {table: conn.execute(f"SELECT * FROM public.{table} ORDER BY id").fetchall()
+    rows = {table: conn.execute(f"SELECT * FROM public.{table} ORDER BY id").fetchall()
             for table in FORM_COLUMNS}
+    sequences = {table: conn.execute(f"SELECT last_value, is_called FROM public.{table}_id_seq").fetchone()
+                 for table in FORM_COLUMNS}
+    return rows, sequences
 
 
 def seed_intake(cluster):
@@ -31,9 +34,14 @@ def seed_intake(cluster):
                     ('paper', NULL, 'Synthetic anonymous report', NULL),
                     ('analytics', 4, 'Synthetic report with contact', %s)
                 """, (email,))
-        rows = _snapshot(conn)
+        # Leave a gap so resetting each identity to max(id) would fail the restore check.
+        for table in FORM_COLUMNS:
+            conn.execute(f"SELECT nextval('public.{table}_id_seq')")
+        rows, sequences = _snapshot(conn)
         assert len(rows["waitlist"]) == 2 and len(rows["feedback"]) == 4
-        return rows
+        for table in FORM_COLUMNS:
+            assert sequences[table] == (rows[table][-1][0] + 1, True)
+        return rows, sequences
 
 
 def _refused(conn, statement, state="42501", params=()):
@@ -46,13 +54,12 @@ def _refused(conn, statement, state="42501", params=()):
         raise AssertionError(f"Expected SQLSTATE {state}")
 
 
-def _check_client(conn, table, role, last_id):
+def _check_client(conn, table, role, last_value):
     with conn.transaction(force_rollback=True):
         # Ordinary nextval calls survive rollback. A transactional restart at the
         # verified next ID keeps even the identity probes out of the next dump.
         sequence = f"public.{table}_id_seq"
-        assert conn.execute(f"SELECT last_value, is_called FROM {sequence}").fetchone() == (last_id, True)
-        conn.execute(f"ALTER SEQUENCE {sequence} RESTART WITH {last_id + 1}")
+        conn.execute(f"ALTER SEQUENCE {sequence} RESTART WITH {last_value + 1}")
         # now() stays fixed for the transaction, including the guard's count.
         recent, = conn.execute(f"""SELECT count(*) FROM public.{table}
                                    WHERE created_at > now() - interval '1 minute'""").fetchone()
@@ -80,8 +87,9 @@ def _check_client(conn, table, role, last_id):
 
 def verify_intake(cluster, expected):
     with cluster.connect(autocommit=True) as conn:
-        assert _snapshot(conn) == expected, "Restore changed intake records"
-        for table in FORM_COLUMNS:
+        assert _snapshot(conn) == expected, "Restore changed intake records or sequences"
+        _, sequences = expected
+        for table, (last_value, _) in sequences.items():
             for role in ROLES:
-                _check_client(conn, table, role, expected[table][-1][0])
-        assert _snapshot(conn) == expected, "Client checks changed intake records"
+                _check_client(conn, table, role, last_value)
+        assert _snapshot(conn) == expected, "Client checks changed intake records or sequences"
