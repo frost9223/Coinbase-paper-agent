@@ -284,6 +284,83 @@ def check_paper_sync(app, browser, origin, mock_market_data, errors):
         assert export_backup(phone)["portfolios"] == closed
 
 
+def check_form_retries(app, browser, origin, errors):
+    """A failed signup stays editable. Small-screen visitors can see each result."""
+    from northsignal import intake
+
+    def notice(locator, message):
+        expect(locator).to_contain_text(message)
+        expect(locator).to_be_focused()
+        expect(locator).to_be_in_viewport(ratio=1)
+
+    intake.reset_limits()
+    phone = {"width": 320, "height": 568}
+    address = "retry@example.invalid"
+    with (
+        patch.dict(app.config, SAMPLE_ONLY=True),
+        patch.object(intake, "store", side_effect=["offline", "busy", "saved"] * 2) as store,
+        browser.new_context(viewport=phone) as context,
+    ):
+        page = context.new_page()
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        assert page.goto(origin + "/pricing").ok
+        section = page.locator("#early-access")
+        email = section.get_by_label("Email")
+        plan = section.get_by_label("Most interested in")
+        join = section.get_by_role("button", name="Join the list")
+        email.fill(address)
+        plan.select_option("free")
+        for message in ("offline", "Lots of sign-ups"):
+            join.click()
+            notice(section.get_by_role("alert"), message)
+            expect(email).to_have_value(address)
+            expect(plan).to_have_value("free")
+            assert "retry" not in page.url
+        join.click()
+        notice(section.get_by_role("status"), "on the early-access list")
+        expect(email).to_have_value("")
+        assert store.call_count == 3
+        assert all(call.args == ("waitlist", {"email": address, "plan": "free", "source": "pricing"})
+                   for call in store.call_args_list)
+
+        # An interrupted request must not silently resubmit or leave stale success.
+        page.route("**/waitlist", lambda route: route.abort())
+        email.fill(address)
+        plan.select_option("premium")
+        join.click()
+        notice(section.get_by_role("alert"), "couldn’t confirm")
+        expect(email).to_have_value(address)
+        expect(plan).to_have_value("premium")
+        expect(join).to_be_enabled()
+        assert "waitlist=joined" not in page.url and store.call_count == 3
+
+        assert page.goto(origin + "/feedback?page=paper").ok
+        note = page.locator("textarea[name=message]")
+        note.fill("Testing from a small phone.")
+        send = page.get_by_role("button", name="Send feedback")
+        for message in ("message is still below", "Try again in a minute"):
+            send.click()
+            notice(page.get_by_role("alert"), message)
+            expect(note).to_have_value("Testing from a small phone.")
+        send.click()
+        notice(page.locator("#sent-heading"), "Thanks. Your feedback was sent.")
+        assert store.call_count == 6
+
+    with (
+        patch.dict(app.config, SAMPLE_ONLY=True),
+        patch.object(intake, "store", return_value="duplicate") as store,
+        browser.new_context(viewport=phone, java_script_enabled=False) as context,
+    ):
+        page = context.new_page()
+        assert page.goto(origin + "/").ok
+        section = page.locator("#early-access")
+        section.get_by_label("Email").fill(address)
+        section.get_by_role("button", name="Join the list").click()
+        expect(section.get_by_role("status")).to_contain_text("on the early-access list")
+        store.assert_called_once_with("waitlist", {"email": address, "plan": "unsure", "source": "home"})
+    intake.reset_limits()
+
+
 def run(tmp):
     os.environ.update(
         DATABASE_URL=f"sqlite:///{tmp}/browser.sqlite3",
@@ -547,6 +624,7 @@ def run(tmp):
             page.locator("canvas").focus()
             page.keyboard.press("Home")
             expect(page.locator("output")).to_contain_text("UTC")
+            check_form_retries(app, browser, origin, errors)
             assert not errors, errors
             browser.close()
     finally:
@@ -557,7 +635,8 @@ def run(tmp):
         "Passed portfolio preservation, manual fills, settings, pending limit, JSON round trip, "
         "account isolation, signed-in paper buy and sell, simulated cross-browser portfolio sync, "
         "invitation acceptance, sample-only precedence and immediate revocation, "
-        "sample-only sign-in and portfolio isolation, waitlist and feedback forms, first-visit guide, "
+        "sample-only sign-in and portfolio isolation, waitlist retries, no-script fallback, "
+        "small-screen feedback, first-visit guide, "
         "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 
