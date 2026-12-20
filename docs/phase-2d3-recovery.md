@@ -44,10 +44,29 @@ migrations to the fresh target. They supply foreign keys, policies, grants and
 intake triggers. The runner restores the entire data archive without filtering it
 and checks that the unrelated table and sequence are absent. This tests recovery
 against those exact definitions. Any hosted schema changes need separate review.
-The fixture loads two waitlist entries and four feedback entries. The intake
-triggers run during the load. A restore with 20 recent submissions in one table
-can reject subsequent rows, so rehearse the expected volume and timing in
-isolation before relying on this procedure.
+
+### Restoring a busy minute
+
+The first restore loads two waitlist entries and four feedback entries. Before
+the second dump, the fixture expands each table to 256 rows and places the 20
+most recent rows first. The same intake triggers run throughout. Once 20 rows
+from the past minute have loaded, the guard can reject even an older row at
+position 21. A successful oldest-first restore alone misses this case.
+
+The empty target has no concurrent writers. Before starting the public restore
+transaction, the runner compares its database clock with the incoming dates.
+A table with 20 or fewer rows needs no delay. For each larger table the 20th
+newest row must be at least one minute old. The runner waits for the later of
+those deadlines, at most one minute, and checks the clock again. It stops
+before loading public data if the wait would be longer or the clock is still
+behind. Neither the dates nor the submission limits change.
+
+The synthetic test compares every row and both sequence values, then tests
+client permissions and the live guards on the isolated copy. Do not use this
+timing rule on a populated target or during ongoing writes. A hosted recovery
+requires a separately approved plan and a rehearsal at the expected volume.
+
+### Upgrade and restore sequence
 
 1. Start at `0003_identity_links` with synthetic data in all five application tables,
    the portfolio and intake migrations and a minimal Supabase Auth fixture. Verify
