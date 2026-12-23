@@ -1,7 +1,13 @@
 name: Platform checks
-on: [workflow_dispatch]
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: platform-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   platform:
     runs-on: ubuntu-latest
@@ -53,6 +59,9 @@ jobs:
           python tests/browser_smoke.py
           python tests/live_smoke_local.py
   recovery:
-    if: github.ref == 'refs/heads/north-signal-phase-2d' || github.ref == 'refs/heads/phase-2d-account-recovery'
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.ref == 'refs/heads/north-signal-phase-2d' ||
+      github.ref == 'refs/heads/phase-2d-account-recovery'
     needs: platform
     uses: ./.github/workflows/recovery-tests.yml
