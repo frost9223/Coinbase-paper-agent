@@ -16,7 +16,7 @@ import psycopg
 
 from check_encryption import round_trip
 from intake import MIGRATION as INTAKE_MIGRATION
-from intake import seed_intake, verify_intake
+from intake import seed_intake, seed_large_batch, verify_intake, wait_for_intake_window
 from flask_accounts import (
     account_snapshot, finish_pending_invitation, seed_accounts, seed_invitations, upgrade_restored,
     verify_accounts, verify_administrator_grant_drift,
@@ -258,6 +258,7 @@ def restore_into(source, target, intake_rows, *, private_tables):
     # Rebuild foreign keys, policies, grants and intake triggers from reviewed SQL.
     target.fixture(PORTFOLIO_MIGRATION.read_text())
     target.fixture(INTAKE_MIGRATION.read_text())
+    wait_for_intake_window(target, intake_rows)
     restore("public")
     require(target.fixture("""
         SELECT to_regclass('public.unrelated') IS NULL
@@ -304,9 +305,12 @@ def main():
             verify_permission_drift(source)
             invitation_rows, pending_code = seed_invitations(source)
             verify(source, invitation_rows)
+            intake_rows = seed_large_batch(source)
+            verify_intake(source, intake_rows)
             # Sign-in changes quota counters. Compare the copies before signing in again.
             current = account_snapshot(source, before_upgrade=False)
             restore_into(source, target, intake_rows, private_tables=7)
+            print("PASS: 256 waitlist and 256 feedback rows, newest first, with both intake guards active")
             require(account_snapshot(target, before_upgrade=False) == current,
                     "Second restore changed private records")
             print("PASS: second restore preserved every field in all six private application tables")
