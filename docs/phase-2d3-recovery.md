@@ -10,9 +10,9 @@ two encryption results, two public archive checks and two isolated restores, plu
 permission drift detection, the six-table comparison, invitation access and cleanup.
 A skipped job provides no recovery evidence.
 
-On `main`, this is a separate manual run. Platform checks still invokes the recovery job
-only on the two historical Phase 2D branches. Those branches predate invitation storage.
-There is no push trigger. The ten-minute job uses a read-only checkout and uploads no dumps.
+On `main`, this is a separate manual run. Platform checks also runs recovery after
+the platform job on pull requests, including drafts, and on the two historical
+Phase 2D branches. There is no push trigger. The ten-minute job uses a read-only checkout and uploads no dumps.
 It builds a disposable image from `postgres:17-bookworm` and public packages, then runs
 the rehearsal without network access as an unprivileged user with a read-only image and
 temporary writable storage. Exact image and package versions can change.
@@ -121,6 +121,36 @@ the pause still applies, and revocation closes access in the same session.
 The signing key exists only in the rehearsal process. The worker delivers to a temporary
 local mailbox. Hosted inbox delivery, production backups, recovery of signing material,
 managed Auth/Storage, global role backups and hosted TLS all need separate verification.
+
+## Check an encrypted copy offline
+
+An instruction sheet alone cannot recover a database. For each authorized archive,
+keep the SHA-256 of the **encrypted file** in a separate trusted record at backup time.
+Record its date, scope and database revision there. Keep the passphrase separately.
+If the original digest is missing, confirm the source before relying on a copy.
+Hashing the candidate file twice cannot establish that it matches the original.
+
+Use an isolated Linux or macOS computer with Python 3.11+ and a GnuPG release
+that supports `--no-symkey-cache`. In a private terminal, choose a regular file
+on protected local storage. From the repo root run
+
+```sh
+python tests/recovery/verify_archive.py /path/to/copy.gpg
+```
+
+Enter the original 64-character checksum at the script prompt. Enter a passphrase
+only in GnuPG's own prompt. The tool passes the same open file to GnuPG after
+the checksum matches, discards decrypted output and prints no file contents.
+It does not contact a database. A changed file, a failed decryption or a missing
+confirmation stops the check. Preserve both copies and investigate any failure.
+
+Success establishes that this copy matches the recorded bytes and decrypts.
+It cannot prove that the archive contains the intended tables, that every
+required file exists or that a restore works. Continue with the isolated
+restore and reconciliation below before relying on the backup.
+
+In CI the rehearsal checks each disposable encrypted copy and rejects a
+truncated copy before it restores the original. It never uses a hosted archive.
 
 ## Production backup procedure (not authorized for execution)
 
