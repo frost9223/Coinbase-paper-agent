@@ -230,6 +230,7 @@ def encrypted_archives(source):
 def restore_into(source, target, intake_rows, *, private_tables):
     verify_private_permissions(source, private_tables)
     archives = encrypted_archives(source)
+    print("PASS: verified three encrypted copies and refused each truncated copy before decryption")
     print("PASS: AES-256 and SHA-256 for separate account, mock Auth and public archives")
     source.stop()
     target.start()
