@@ -67,7 +67,7 @@ session revocation without contacting a provider. A real Sandbox trial requires 
 and an isolated queue. Hosted delivery still needs its own test.
 
 Before sending any hosted mail, obtain approval for the provider, sender, test mailbox,
-worker and cost. The [account mail instructions](../README.md#account-email-and-migration)
+worker and cost. The [account mail instructions](platform.md#account-email-and-migration)
 describe the shared account database and signing key. The web app and worker must use the
 same settings. Never copy credentials into logs or a support request.
 

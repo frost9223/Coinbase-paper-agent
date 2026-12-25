@@ -37,7 +37,7 @@ inbox and two messages at zero cost. Leave the hosted service and its queues unt
    token. Tap **Generate token** and store it directly in an approved secret store.
 3. Start with a clean local environment. Share a new temporary SQLite file and a fresh random
    session secret between web and worker. Apply migrations only to this disposable file. Use the
-   [MailerSend settings](../README.md#optional-mailersend-https-account-mail) for both processes.
+   [MailerSend settings](platform.md#optional-mailersend-https-account-mail) for both processes.
    Use `NORTH_SAMPLE_ONLY=1`, `NORTH_BETA_INVITE_ONLY=0`, `NORTH_STRIPE_TEST=0` and
    `NORTH_LOCAL_HTTP=1` and `FLASK_SKIP_DOTENV=1`. Keep all other integrations off. Run
    `python -m flask --app web run --host 127.0.0.1 --no-reload` without a public tunnel.
