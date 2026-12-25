@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement to the simulator or analytics tools.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. Use simulated trades and leave out personal information.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      placeholder: I want to compare two backtests, but I have to switch between tabs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What change would help?
+      placeholder: Show both strategies side by side over the same time period.
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would you know it works?
+      placeholder: I can compare returns, fees, and drawdown without leaving the page.
