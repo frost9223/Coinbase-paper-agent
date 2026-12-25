@@ -76,7 +76,7 @@ Confirm in writing which APIs, products, time intervals and derived reports the 
 
 ### Deferred until paid access is approved
 
-Use an isolated staging origin, disposable accounts, test payment methods and an approved private account store. Use the [sandbox configuration](../README.md#subscription-and-ai-integrations) and keep secrets in the environment. Verify test mode before starting. Stop if any screen indicates a live charge.
+Use an isolated staging origin, disposable accounts, test payment methods and an approved private account store. Use the [sandbox configuration](platform.md#subscription-and-ai-integrations) and keep secrets in the environment. Verify test mode before starting. Stop if any screen indicates a live charge.
 
 1. Confirm the monthly USD price matches Pricing and the customer portal allows cancellation. Configure [signed events](https://docs.stripe.com/webhooks) for checkout completion and subscription creation, changes and deletion.
 2. Verify a new account by email. A linked portfolio session should show a password sign-in link. With password sign-in, tap **Start test subscription**. Cancel checkout once and confirm access stays Free.
