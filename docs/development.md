@@ -59,6 +59,11 @@ The table describes standard mode. To preview the site without Coinbase paper da
 
 ## How to interpret a report
 
+In **AI Analytics**, choose **Synthetic demo**, **BTC-USD**, and **120 minutes**.
+The [sample report](images/analytics-demo.png) shows a 2.43% price rise and a
+1.54% maximum drawdown. Open **Strategy Lab** with the same settings to see
+how much of that price change each simulated portfolio captured.
+
 The [analytics module](../northsignal/analytics.py) uses the same simulation engine as the [backtester](../backtest.py). Each strategy starts with $1,000, uses a $100 entry budget including fees, and pays 0.6% per side. All strategies use the same 40-candle warm-up and zero slippage in Strategy Lab.
 
 - **AI Analytics** measures drawdown from the price of the asset. Volatility uses only consecutive one-minute returns.

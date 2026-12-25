@@ -175,7 +175,11 @@ class PlatformTests(PlatformCase):
         self.assertEqual(ico.status_code, 200)
         self.assertIn(ico.mimetype, ("image/x-icon", "image/vnd.microsoft.icon"))
         self.assertEqual(ico.data[:4], b"\x00\x00\x01\x00")
-        responses = [ico]
+        logo = self.c.get("/static/north-signal.svg")
+        self.assertEqual(logo.status_code, 200)
+        self.assertEqual(logo.mimetype, "image/svg+xml")
+        self.assertIn(b"<svg", logo.data)
+        responses = [ico, logo]
         for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
             icon = self.c.get(path)
             self.assertEqual(icon.status_code, 200, path)
