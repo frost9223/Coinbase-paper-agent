@@ -1,0 +1,27 @@
+name: Documentation fix
+description: Flag a missing step, confusing explanation, or outdated example.
+title: "[Docs] "
+labels: ["documentation"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Which page or section needs work?
+      placeholder: README — Run the development version
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What was missing or confusing?
+      description: Describe where you got stuck. Leave out private links, keys, and account details.
+      placeholder: I use Windows PowerShell and could not activate the virtual environment.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What would make this clearer?
+      placeholder: Add a PowerShell example beside the existing command.
