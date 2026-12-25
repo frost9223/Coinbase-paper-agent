@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a crash, incorrect result, or unexpected behavior.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Remove account details, keys, and portfolio backups.
+        [Report security problems privately](https://github.com/frost9223/Coinbase-paper-agent/security/advisories/new).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did this happen?
+      options:
+        - Paper trading
+        - Backtesting
+        - AI Analytics or Strategy Lab
+        - Sign-in or account settings
+        - Portfolio storage or exports
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Use sample data. For trades, include the pair, UTC time, and relevant settings if known.
+    validations:
+      required: true
+
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      placeholder: I expected my BTC-USD limit order to expire at 14:00 UTC, but it filled at 14:00.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Device, browser, or local version
+      placeholder: iPhone with Safari, or Python 3.11 on Windows
