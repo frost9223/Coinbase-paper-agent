@@ -4,6 +4,7 @@ Supabase is always mocked. No test makes a real request.
 """
 import os
 import re
+import struct
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -286,6 +287,11 @@ class SitePageTests(PlatformCase):
                 self.assertTrue(30 < len(description) <= 200, description)
                 self.assertEqual(body.count('property="og:title"'), 1)
                 self.assertIn('content="http://localhost/static/og-card.png"', body)
+                self.assertIn('property="og:image:alt" content="North Signal AI Analytics', body)
+                self.assertIn('rel="icon" href="/static/favicon.ico"', body)
+                self.assertIn('rel="icon" href="/static/north-signal.svg"', body)
+                self.assertIn('rel="apple-touch-icon" href="/static/apple-touch-icon.png"', body)
+                self.assertIn('class="ns-mark" src="/static/north-signal.svg"', body)
         self.assertIn('content="Pricing · North Signal"', self.c.get("/pricing").get_data(as_text=True))
         with patch.dict(app.config, SESSION_COOKIE_SECURE=True):
             self.assertIn('content="https://localhost/paper"', self.c.get("/paper").get_data(as_text=True))
@@ -294,6 +300,7 @@ class SitePageTests(PlatformCase):
         card = self.c.get("/static/og-card.png")
         self.assertEqual(card.status_code, 200)
         self.assertEqual(card.data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", card.data[16:24]), (1200, 630))
         card.close()
 
     def test_robots_keeps_crawlers_off_the_price_feeds_only(self):

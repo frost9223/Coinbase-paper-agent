@@ -5,6 +5,9 @@
 <meta name="description" content="{{ share_description }}">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0e1523">
+<link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" href="{{ url_for('static', filename='north-signal.svg') }}" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}" sizes="180x180">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="North Signal">
 <meta property="og:title" content="{{ share_title }}">
@@ -14,6 +17,6 @@
 <meta property="og:image" content="{{ absolute_url(url_for('static', filename='og-card.png')) }}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="North Signal: paper trading with live crypto prices and simulated fills">
+<meta property="og:image:alt" content="North Signal AI Analytics — Compare BTC and ETH strategies with simulated funds.">
 <meta name="twitter:card" content="summary_large_image">
 {% endif %}

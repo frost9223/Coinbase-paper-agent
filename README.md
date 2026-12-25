@@ -1,10 +1,8 @@
-# North Signal AI Analytics
+# ![North Signal AI Analytics — Paper trading for Bitcoin and Ethereum](docs/images/north-signal-banner.jpg)
 
-Practice trading Bitcoin and Ethereum with simulated funds. Compare three moving-average strategies with buying and holding, then see how fees and price swings affect the results.
+[Run the demo](#run-the-development-version) · [Paper trading guide](docs/paper-trading.md) · [Roadmap](ROADMAP.md) · [Releases](https://github.com/frost9223/Coinbase-paper-agent/releases) · [Contribute](CONTRIBUTING.md)
 
-[Run the demo](#run-the-development-version) · [Paper trading guide](docs/paper-trading.md) · [Verification](#verification) · [Contribute](CONTRIBUTING.md) · [License](LICENSE)
-
-![Synthetic BTC-USD report showing a 2.43% price rise over two hours and a maximum price drawdown of 1.54%.](docs/images/analytics-report.png)
+**North Signal AI Analytics** lets you practice trading Bitcoin and Ethereum with simulated funds. Compare three moving-average strategies with buying and holding, then see how fees and price swings affect the results.
 
 **Try it locally.** The demo uses a fixed set of synthetic prices. You can explore Analytics and Strategy Lab without signing in, connecting an exchange account, or supplying API keys. The planned private beta is free and invitation-only.
 
@@ -45,6 +43,9 @@ Open [AI Analytics](http://127.0.0.1:5000/analytics) in your browser. In GitHub 
 ## Compare strategies on the same data
 
 1. In **AI Analytics**, keep **Synthetic demo**, **BTC-USD**, and **120 minutes** selected. The price rose 2.43% over this window. How much of that change would a simulated portfolio capture?
+
+   ![Synthetic BTC-USD report showing a 2.43% price rise over two hours and a maximum price drawdown of 1.54%.](docs/images/analytics-report.png)
+
 2. Open [Strategy Lab](http://127.0.0.1:5000/strategy-lab) with the same settings. Each portfolio starts with $1,000. Each purchase uses $100 including the buy fee. The simulation charges 0.6% on each buy or sale.
 3. Compare **End equity** and **Max drawdown**. Switch to **ETH-USD** or a different window and select **Compare strategies** to see whether the ranking changes.
 
