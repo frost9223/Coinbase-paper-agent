@@ -36,7 +36,7 @@ $env:NORTH_SAMPLE_ONLY = "1"
 .\.venv\Scripts\python.exe localdev.py
 ```
 
-The environment setting applies to this PowerShell session. Open a new terminal for standard mode.
+The environment setting applies to this PowerShell session. After stopping the demo, open a fresh terminal in the repository folder before starting standard mode or running tests.
 
 </details>
 
