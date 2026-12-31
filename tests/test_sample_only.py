@@ -163,6 +163,49 @@ class SampleOnlyTests(PlatformCase):
                         self.assertEqual(self.c.get(path, query_string=query).status_code, 400)
                     snapshot.assert_not_called()
 
+    def test_stale_recovery_forms_fail_closed_when_email_goes_offline(self):
+        # Load the recovery form while the fixture is configured. No code is
+        # requested; only a guest CSRF token is obtained from the local page.
+        csrf = self.csrf("/forgot-password")
+        data = {"csrf": csrf, "email": "stale-form@example.invalid",
+                "code": "FIXTUREONLY", "password": "fictional-form-value"}
+
+        # The service can go offline after a visitor has opened the form.
+        # A valid token must not let a stale submission enqueue or redeem a
+        # code, consume a rate limit or reach the account database.
+        for config in (
+            {"MAIL_MODE": "off"},
+            {"MAIL_MODE": "mailersend", "MAIL_FROM": "fixture@example.invalid", "MAILERSEND_API_TOKEN": ""},
+        ):
+            with (
+                self.subTest(config=config),
+                patch.dict(app.config, config),
+                patch("northsignal.auth.allow_code_attempt",
+                      side_effect=AssertionError("Unexpected recovery quota lookup")) as quota,
+                patch("northsignal.auth.engine",
+                      side_effect=AssertionError("Unexpected account storage lookup")) as storage,
+                patch("northsignal.account_mail.queue",
+                      side_effect=AssertionError("Unexpected recovery code queue")) as queue,
+                patch("northsignal.account_mail.redeem",
+                      side_effect=AssertionError("Unexpected recovery code redemption")) as redeem,
+            ):
+                for path in ("/forgot-password", "/reset-password"):
+                    offline = self.c.get(path)
+                    self.assertEqual(offline.status_code, 503)
+                    for state, token in (("valid", csrf), ("expired", "expired"), ("missing", "")):
+                        with self.subTest(path=path, csrf_state=state):
+                            response = self.c.post(path, data={**data, "csrf": token})
+                            self.assertEqual(response.status_code, 503)
+                            self.assertTrue(response.cache_control.no_store)
+                            self.assertEqual(response.data, offline.data)
+                            self.assertIn(b"Account email is temporarily unavailable.", response.data)
+                            for value in ("email", "code", "password"):
+                                self.assertNotIn(data[value].encode(), response.data)
+                quota.assert_not_called()
+                storage.assert_not_called()
+                queue.assert_not_called()
+                redeem.assert_not_called()
+
     def test_waitlist_and_verified_sign_in_never_enable_checkout(self):
         self.register()
         self.verify_email()
