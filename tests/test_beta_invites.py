@@ -161,6 +161,49 @@ class BetaRoutes(PlatformCase):
         self.assertIn(b"<dd>Premium</dd>", self.c.get("/account").data)
         self.assertNotIn(b"source=coinbase", self.c.get("/account").data)
 
+    def test_active_invitation_does_not_authorize_stale_account_sessions(self):
+        # Seed a fictional verified account and accepted invitation directly in
+        # the disposable fixture; no sign-in, email or provider is involved.
+        account = {"id": "fixture-invited", "email": "invited@example.invalid", "verified_at": 1}
+        with self.db.begin() as conn:
+            conn.execute(accounts.insert().values(**account, password_hash="unused"))
+        with app.app_context():
+            self.assertTrue(invitations.redeem(account, invitations.issue(account["email"])))
+
+        with self.c.session_transaction() as cookie:
+            cookie["account_id"] = account["id"]
+            cookie["session_version"] = 0
+        second = app.test_client()
+        second.set_cookie("north_session", self.c.get_cookie("north_session").value)
+        for client in (self.c, second):
+            self.assertIn(b"paper-check", client.get("/paper").data)
+
+        # Model the session-version change made by password recovery.
+        # The invitation stays active, but neither old browser may use it.
+        with self.db.begin() as conn:
+            conn.execute(accounts.update().where(accounts.c.id == account["id"]).values(session_version=1))
+        with patch("northsignal.invitations.admitted", side_effect=AssertionError(
+                "A stale session must not reach invitation authorization")) as check:
+            for client in (self.c, second):
+                self.assert_locked(client)
+                self.assertEqual(client.get("/account").status_code, 302)
+                with client.session_transaction() as cookie:
+                    self.assertNotIn("account_id", cookie)
+                    self.assertNotIn("session_version", cookie)
+            check.assert_not_called()
+
+        # A fresh fixture session is still entitled to the existing invitation.
+        # Password recovery should not accidentally revoke beta membership.
+        with app.app_context():
+            self.assertEqual(invitations.status(account["email"]), "active")
+        fresh = app.test_client()
+        with fresh.session_transaction() as cookie:
+            cookie["account_id"] = account["id"]
+            cookie["session_version"] = 1
+        self.assertIn(b"paper-check", fresh.get("/paper").data)
+        with patch.dict(app.config, SAMPLE_ONLY=True):
+            self.assert_locked(fresh)
+
     def test_claim_rate_limit_and_session_invalidation(self):
         self.register()
         self.verify_email()
