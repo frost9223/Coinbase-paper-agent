@@ -1,12 +1,15 @@
 """Temporary market-data hold. Fail on any feed or cached history lookup."""
 
+import json
 import os
+import re
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 from flask import Flask
 
-from northsignal import install
+from northsignal import analytics, install
 from test_platform import PlatformCase
 from web import app
 
@@ -106,6 +109,59 @@ class SampleOnlyTests(PlatformCase):
             store.assert_called_once_with("waitlist", {
                 "email": "sample@example.invalid", "source": "home", "plan": "free",
             })
+
+    def test_sample_report_matrix_selects_the_requested_pair_and_window_without_providers(self):
+        """All advertised preview choices must render the full synthetic window."""
+        # Visitors should not need an account database or real data provider.
+        app.config["SECRET_KEY"] = None
+        with (
+            patch("agent.urlopen", side_effect=AssertionError("Unexpected market request")),
+            patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected HTTP request")),
+            patch("northsignal.analytics.current_end", side_effect=AssertionError("Unexpected market clock")),
+        ):
+            for invite_only in (False, True):
+                with patch.dict(app.config, BETA_INVITE_ONLY=invite_only):
+                    for product in ("BTC-USD", "ETH-USD"):
+                        for count in (60, 120, 240):
+                            with self.subTest(invite_only=invite_only, product=product, count=count):
+                                # Reference the underlying fixture, not snapshot() or compare().
+                                end = 1735732800
+                                rows = analytics.sample_candles(product)[-count:]
+                                self.assertEqual([row[0] for row in rows], list(range(end - 60 * count, end, 60)))
+                                query = {"source": "sample", "product": product, "window": str(count)}
+                                metrics = self.c.get("/analytics", query_string=query)
+                                lab = self.c.get("/strategy-lab", query_string=query)
+                                for page in (metrics, lab):
+                                    self.assertEqual(page.status_code, 200)
+                                    self.assertIn(f"{product} report".encode(), page.data)
+                                    self.assertIn(f"{count}/{count} candles".encode(), page.data)
+                                    self.assertIn(b"Synthetic demo", page.data)
+                                    self.assertNotIn(b'value="coinbase"', page.data)
+                                    self.assertNotIn(b'href="/backtest', page.data)
+
+                                # Compare all chart timestamps and values, not merely count.
+                                points = re.search(rb'<script type="application/json">(.*?)</script>', metrics.data)
+                                self.assertIsNotNone(points)
+                                self.assertEqual(json.loads(points.group(1)),
+                                                 [[t, float(close)] for t, _, close in rows])
+
+                                # Independent benchmark arithmetic: $100 including a
+                                # 0.6% entry fee, $900 uninvested, marked at last close.
+                                units = Decimal("100") / (rows[0][1] * Decimal("1.006"))
+                                equity = Decimal("900") + units * rows[-1][2]
+                                self.assertIn(
+                                    f'<th scope="row">Buy and hold</th><td>${equity:,.2f}</td>'.encode(),
+                                    lab.data,
+                                )
+
+    def test_invalid_sample_choices_do_not_fall_back_to_a_report(self):
+        for invalid in ({"source": "invalid"}, {"product": "UNKNOWN"}, {"window": "61"}):
+            with self.subTest(invalid=invalid):
+                query = {"source": "sample", "product": "ETH-USD", "window": "60", **invalid}
+                with patch("northsignal.analytics.snapshot") as snapshot:
+                    for path in ("/analytics", "/strategy-lab"):
+                        self.assertEqual(self.c.get(path, query_string=query).status_code, 400)
+                    snapshot.assert_not_called()
 
     def test_waitlist_and_verified_sign_in_never_enable_checkout(self):
         self.register()
