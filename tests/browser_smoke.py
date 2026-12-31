@@ -24,6 +24,62 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def check_research_chart_touch(browser, origin, errors):
+    """The inspected candle must match its plotted coordinate, including touch."""
+    with browser.new_context(
+        viewport={"width": 320, "height": 700}, is_mobile=True, has_touch=True
+    ) as phone:
+        phone.route(
+            "**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort()
+        )
+        page = phone.new_page()
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(origin + "/analytics?source=sample&product=ETH-USD&window=240")
+        expect(page.locator(".report-heading")).to_contain_text("Synthetic demo")
+        canvas = page.locator("[data-chart] canvas")
+        output = page.locator(".chart-axis output")
+        points = json.loads(page.locator('[data-chart] script[type="application/json"]').text_content())
+        assert len(points) == 240
+
+        def label(index):
+            timestamp, price = points[index]
+            utc = datetime.fromtimestamp(timestamp + 60, UTC).strftime("%H:%M")
+            return f"{utc} UTC · ${price:.2f}"
+
+        canvas.scroll_into_view_if_needed()
+        box = canvas.bounding_box()
+        assert box is not None
+        width = canvas.evaluate("(el) => el.clientWidth")
+        y = box["y"] + box["height"] / 2
+        # Probe exact drawn coordinates, not just whether an output appears.
+        for index in (0, 61, 119, 180, 239):
+            x = box["x"] + 3 + index / 239 * (width - 57)
+            actual_x = canvas.evaluate(
+                """(el, x) => {
+                    const event = new PointerEvent("pointermove", {clientX: x, pointerType: "mouse"});
+                    el.dispatchEvent(event);
+                    return event.clientX;
+                }""", x
+            )
+            fraction = min(1, max(0, (actual_x - box["x"] - 3) / (width - 57)))
+            expected = min(range(len(points)), key=lambda i: abs(i - fraction * 239))
+            expect(output).to_have_text(label(expected))
+
+        # Real touch events must select and retain the endpoint after a finger lifts.
+        page.touchscreen.tap(box["x"] + 2, y)
+        expect(output).to_have_text(label(0))
+        page.touchscreen.tap(box["x"] + width - 53, y)
+        expect(output).to_have_text(label(239))
+
+        canvas.focus()
+        page.keyboard.press("Home")
+        expect(output).to_have_text(label(0))
+        page.keyboard.press("ArrowRight")
+        expect(output).to_have_text(label(1))
+        page.keyboard.press("End")
+        expect(output).to_have_text(label(239))
+
+
 def original_app(directory):
     spec = importlib.util.spec_from_file_location("original_paper_web", Path(directory) / "web.py")
     module = importlib.util.module_from_spec(spec)
@@ -624,6 +680,7 @@ def run(tmp):
             page.locator("canvas").focus()
             page.keyboard.press("Home")
             expect(page.locator("output")).to_contain_text("UTC")
+            check_research_chart_touch(browser, origin, errors)
             check_form_retries(app, browser, origin, errors)
             assert not errors, errors
             browser.close()
