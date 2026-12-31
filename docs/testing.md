@@ -40,7 +40,7 @@ python tests/smtp_smoke.py
 
 ## GitHub Actions
 
-[Platform checks](../.github/workflows/platform-tests.yml) run when a pull request opens, receives new commits, reopens, or becomes ready for review. They also support manual runs. The workflow tests the paper engine on Node.js 22 and 24, then checks SQLite, PostgreSQL, local SMTP, and browser behavior. Pull requests also run [Backup and Recovery Checks](../.github/workflows/recovery-tests.yml) after the platform job succeeds.
+[Platform checks](../.github/workflows/platform-tests.yml) run when a pull request opens, receives new commits, reopens, or becomes ready for review. They also run on every push to `main` and support manual runs. The workflow tests the paper engine on Node.js 22 and 24, then checks SQLite, PostgreSQL, local SMTP, and browser behavior. Pull requests and pushes to `main` also run [Backup and Recovery Checks](../.github/workflows/recovery-tests.yml) after the platform job succeeds. Main-push runs verify the exact merged revision independently of PR checks, using disposable local fixtures; they do not call the hosted service or mail provider. The separate hosted guest check below remains manual.
 
 The [Live paper-flow check](../.github/workflows/live-smoke.yml) runs manually against a hosted site. The local runner tests its behavior against a temporary server. A local pass does not establish that a deployed service is healthy.
 
