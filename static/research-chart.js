@@ -11,6 +11,8 @@ document.querySelectorAll("[data-chart]").forEach((figure) => {
   const first = points[0][0],
     span = points.at(-1)[0] - first;
   const axisPadding = 51;
+  const plotInset = 3;
+  const plotWidth = (width) => Math.max(1, width - axisPadding - 2 * plotInset);
   const timeLabel = (t) => new Date((t + 60) * 1000).toISOString().slice(11, 16) + " UTC";
   figure.querySelector(".chart-axis span:first-child").textContent = timeLabel(first);
   figure.querySelector(".chart-axis span:last-child").textContent = timeLabel(first + span);
@@ -24,7 +26,7 @@ document.querySelectorAll("[data-chart]").forEach((figure) => {
     canvas.width = w * ratio;
     canvas.height = h * ratio;
     context.scale(ratio, ratio);
-    const x = (time) => 3 + ((time - first) / span) * (w - 6 - axisPadding);
+    const x = (time) => plotInset + ((time - first) / span) * plotWidth(w);
     const y = (price) =>
       high === low ? h / 2 : 5 + ((high - price) / (high - low)) * (h - 12);
     context.strokeStyle = "#34475c";
@@ -61,10 +63,10 @@ document.querySelectorAll("[data-chart]").forEach((figure) => {
     } else output.textContent = "";
   }
 
-  canvas.addEventListener("pointermove", (event) => {
+  function selectPoint(event) {
     const fraction =
-      (event.clientX - canvas.getBoundingClientRect().left) /
-      (canvas.clientWidth - axisPadding);
+      (event.clientX - canvas.getBoundingClientRect().left - plotInset) /
+      plotWidth(canvas.clientWidth);
     const target = first + Math.max(0, Math.min(1, fraction)) * span;
     selected = points.reduce(
       (best, point, i) =>
@@ -74,7 +76,9 @@ document.querySelectorAll("[data-chart]").forEach((figure) => {
       0,
     );
     draw();
-  });
+  }
+  canvas.addEventListener("pointermove", selectPoint);
+  canvas.addEventListener("pointerdown", selectPoint);
   canvas.addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -95,7 +99,10 @@ document.querySelectorAll("[data-chart]").forEach((figure) => {
     selected = null;
     draw();
   }
-  canvas.addEventListener("pointerleave", clear);
+  canvas.addEventListener("pointerleave", (event) => {
+    // Touch pointers leave after lifting a finger; retain a tapped candle.
+    if (event.pointerType !== "touch") clear();
+  });
   canvas.addEventListener("blur", clear);
   new ResizeObserver(draw).observe(canvas);
   draw();
