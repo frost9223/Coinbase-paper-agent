@@ -833,6 +833,29 @@ class IdentityTests(PlatformCase):
         with self.c.session_transaction() as session:
             self.assertNotIn("account_id", session)
 
+    def test_verified_provider_requires_one_valid_mailbox_before_sign_in(self):
+        for email in (
+            "   ", "qa@example.invalid\n", "qa@example.invalid,other@example.invalid",
+            "not-an-address", "qa@localhost",
+        ):
+            with self.subTest(email=email):
+                self.user["email"] = email
+                self.assertEqual(self.exchange("sign-in").status_code, 401)
+                self.assertEqual(self.account_rows(), [])
+                self.assertEqual(self.count_links(), 0)
+                self.assertNotIn("account_id", self.bridge())
+
+    def test_verified_provider_rejects_blank_signup_without_local_writes(self):
+        self.user["email"] = "   "
+        self.assertEqual(self.exchange("sign-up").status_code, 401)
+        self.assertEqual(self.account_rows(), [])
+        self.assertEqual(self.count_links(), 0)
+        self.assertNotIn("account_id", self.bridge())
+        self.user["email"] = "QA@Example.invalid"
+        self.assertEqual(self.exchange("sign-up").status_code, 204)
+        self.assertEqual(self.account_rows()[0]["email"], "qa@example.invalid")
+        self.assertEqual(self.count_links(), 1)
+
     def test_link_requires_both_account_proofs_and_no_email_autolink(self):
         self.register()
         self.assertEqual(self.exchange("link", password=self.password).status_code, 403)

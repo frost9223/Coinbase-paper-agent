@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from flask import abort, current_app, g, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .account_mail import single_mailbox
 from .db import accounts, engine, identity_links
 
 PROJECT = re.compile(r"https://[a-z0-9]{20}\.supabase\.co")
@@ -66,12 +67,14 @@ def verified_user(token):
             and user.get("role") == "authenticated" and user.get("is_anonymous") is False
             and bool(user.get("email_confirmed_at"))
             and isinstance(email, str) and 1 <= len(email) <= 254
+            and single_mailbox(email) and len(email.lower()) <= 254
+            and single_mailbox(email.lower())
         )
     except (KeyError, TypeError, ValueError, AttributeError, UnicodeError):
         valid = False
     if not valid:
         abort(401, description="A verified, non-anonymous identity is required.")
-    return subject, email.strip().lower(), expiry
+    return subject, email.lower(), expiry
 
 
 def bearer():
