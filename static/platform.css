@@ -435,6 +435,10 @@ th:first-child {
 .auth .eyebrow {
   margin-top: 0;
 }
+.auth [autofocus] {
+  /* Leave room for the focus outline when native scrolling rounds to a pixel. */
+  scroll-margin-block: 1rem;
+}
 .account-email {
   overflow-wrap: anywhere;
 }
