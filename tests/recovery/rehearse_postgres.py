@@ -129,6 +129,29 @@ def seed(source):
     """)
 
 
+def portfolio_check(product, balance):
+    # Compare the whole JSONB value without exposing the portfolio. No WHERE
+    # clause: the authenticated role must see exactly one row through RLS.
+    return (f"SELECT user_id, portfolios = jsonb_build_object('{product}', "
+            f"jsonb_build_object('balance', {balance})), revision FROM public.paper_portfolios;")
+
+
+def verify_portfolio_drift(cluster):
+    """A text-only balance comparison would accept all three changes."""
+    for replacement in (
+        '{"BTC-USD":{"balance":"123"}}',
+        '{"BTC-USD":{"balance":123,"extra":true}}',
+        '{"BTC-USD":{"balance":123},"ETH-USD":{"balance":456}}',
+    ):
+        result = cluster.fixture(
+            f"BEGIN; SET LOCAL request.jwt.claim.sub = '{OWNER1}'; "
+            f"UPDATE public.paper_portfolios SET portfolios = '{replacement}' WHERE user_id = '{OWNER1}'; "
+            + portfolio_check("BTC-USD", 123) + " ROLLBACK;", "authenticated")
+        require(result == f"{OWNER1}|f|3", "Portfolio drift went undetected")
+    verify_portfolios(cluster)
+    print("PASS: rejected a string balance, an extra field and an unexpected holding")
+
+
 def verify_portfolios(cluster):
     require(cluster.fixture("SELECT count(*) FROM auth.users;") == "2", "Auth fixture count")
     require(cluster.fixture("SELECT count(*) FROM public.paper_portfolios;") == "2",
@@ -138,9 +161,8 @@ def verify_portfolios(cluster):
     ):
         result = cluster.fixture(
             f"SET request.jwt.claim.sub = '{owner}'; "
-            f"SELECT user_id, portfolios->'{product}'->>'balance', revision "
-            "FROM public.paper_portfolios;", "authenticated")
-        require(result == f"{owner}|{balance}|{revision}", "Owner isolation or data mismatch")
+            + portfolio_check(product, balance), "authenticated")
+        require(result == f"{owner}|t|{revision}", "Owner isolation or data mismatch")
     require(cluster.fixture(
         "SELECT count(*) FROM pg_policies WHERE schemaname='public' "
         "AND tablename='paper_portfolios';") == "3", "Portfolio policies missing")
@@ -304,6 +326,7 @@ def main():
             upgrade_restored(source, original)
             verify_administrator_grant_drift(source)
             verify_permission_drift(source)
+            verify_portfolio_drift(source)
             invitation_rows, pending_code = seed_invitations(source)
             verify(source, invitation_rows)
             intake_rows = seed_large_batch(source)

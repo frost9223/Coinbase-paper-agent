@@ -2,17 +2,20 @@
 
 ## Running the recovery workflow
 
-After confirming sufficient included Actions minutes and the intended revision on `main`,
-open [Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/recovery-tests.yml).
-Tap **Run workflow**, choose **main**, then tap **Run workflow**. Record the run URL and commit.
-Open **recovery → Synthetic encrypted dump and independent restore**. Check for the
-two encryption results, two public archive checks and two isolated restores, plus rollback, retry,
-permission drift detection, the six-table comparison, invitation access and cleanup.
+The [Platform checks](../.github/workflows/platform-tests.yml) workflow runs recovery after the
+platform job succeeds on pull requests, including drafts, and pushes to `main`.
+Check the run for the exact revision first. To rerun recovery alone on `main`,
+confirm sufficient included Actions minutes, open
+[Backup and Recovery Checks](https://github.com/frost9223/Coinbase-paper-agent/actions/workflows/recovery-tests.yml),
+tap **Run workflow**, choose **main**, then tap **Run workflow**.
+
+Record the run URL and commit. Open **recovery → Synthetic encrypted dump and
+independent restore**. Check for two encryption results, two public archive
+checks and two isolated restores, plus rollback, retry, permission and portfolio
+drift detection, the six-table comparison, invitation access and cleanup.
 A skipped job provides no recovery evidence.
 
-On `main`, this is a separate manual run. Platform checks also runs recovery after
-the platform job on pull requests, including drafts, and on the two historical
-Phase 2D branches. There is no push trigger. The ten-minute job uses a read-only checkout and uploads no dumps.
+The ten-minute job uses a read-only checkout and uploads no dumps.
 It builds a disposable image from `postgres:17-bookworm` and public packages, then runs
 the rehearsal without network access as an unprivileged user with a read-only image and
 temporary writable storage. Exact image and package versions can change.
@@ -44,6 +47,15 @@ migrations to the fresh target. They supply foreign keys, policies, grants and
 intake triggers. The runner restores the entire data archive without filtering it
 and checks that the unrelated table and sequence are absent. This tests recovery
 against those exact definitions. Any hosted schema changes need separate review.
+
+### Verifying portfolio contents
+
+For each synthetic owner, an authenticated query without a user filter must
+return exactly that owner's row with the expected revision. PostgreSQL compares
+the full JSONB portfolio and returns a match flag. The first restored cluster
+also tests three changes in separate transactions that roll back. A balance
+stored as text, an extra field and an unexpected holding must each fail the
+comparison. Both original portfolios must match again after rollback.
 
 ### Restoring a busy minute
 
