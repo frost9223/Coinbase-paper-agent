@@ -340,6 +340,59 @@ def check_paper_sync(app, browser, origin, mock_market_data, errors):
         assert export_backup(phone)["portfolios"] == closed
 
 
+def check_account_retries(app, browser, origin, errors):
+    """A phone user can correct a rejected login and reach email verification."""
+    address = "mobile" + "a" * 48 + "@example.invalid"
+    with (
+        patch.dict(app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=True),
+        browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True) as phone,
+    ):
+        page = phone.new_page()
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        email = page.get_by_label("Email", exact=True)
+        password = page.get_by_label("Password", exact=True)
+        for path, submitted in (("/login", address), ("/register", "mobile@example")):
+            assert page.goto(origin + path).ok
+            expect(email).to_have_value("")
+            email.fill(submitted)
+            password.fill("temporary test passphrase")
+            page.locator("form button").tap()
+            alert = page.get_by_role("alert")
+            expect(alert).to_be_focused()
+            expect(alert).to_be_in_viewport(ratio=1)
+            expect(email).to_have_value(submitted)
+            expect(password).to_have_value("")
+            page.keyboard.press("Tab")
+            expect(email).to_be_focused()
+
+        email.fill(address)
+        password.fill("temporary test passphrase")
+        page.get_by_role("button", name="Create free account").tap()
+        expect(page.get_by_text(address, exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        code = page.get_by_label("Verification code", exact=True)
+        code.fill("invalid")
+        page.get_by_role("button", name="Verify email", exact=True).tap()
+        result = page.get_by_role("status")
+        expect(result).to_contain_text("invalid or expired")
+        expect(result).to_be_focused()
+        expect(result).to_be_in_viewport(ratio=1)
+        expect(code).to_have_value("")
+
+        assert page.goto(origin + "/reset-password").ok
+        email.fill(address)
+        recovery = page.get_by_label("Recovery code", exact=True)
+        new_password = page.get_by_label("New password", exact=True)
+        recovery.fill("invalid")
+        new_password.fill("replacement test passphrase")
+        page.get_by_role("button", name="Change password").tap()
+        expect(page.get_by_role("alert")).to_be_focused()
+        expect(page.get_by_role("alert")).to_be_in_viewport(ratio=1)
+        expect(email).to_have_value(address)
+        expect(recovery).to_have_value("")
+        expect(new_password).to_have_value("")
+
+
 def check_form_retries(app, browser, origin, errors):
     """A failed signup stays editable. Small-screen visitors can see each result."""
     from northsignal import intake
@@ -539,6 +592,7 @@ def run(tmp):
             page.get_by_role("link", name="Forgot your password?").click()
             page.get_by_label("Email", exact=True).fill("browser@example.invalid")
             page.get_by_role("button", name="Request recovery code").click()
+            expect(page.get_by_role("status")).to_be_focused()
             page.get_by_label("Recovery code", exact=True).fill(read_dev_email("Subject: Reset"))
             page.get_by_label("New password").fill("replacement test passphrase")
             page.get_by_role("button", name="Change password").click()
@@ -682,6 +736,7 @@ def run(tmp):
             expect(page.locator("output")).to_contain_text("UTC")
             check_research_chart_touch(browser, origin, errors)
             check_form_retries(app, browser, origin, errors)
+            check_account_retries(app, browser, origin, errors)
             assert not errors, errors
             browser.close()
     finally:
@@ -693,7 +748,7 @@ def run(tmp):
         "account isolation, signed-in paper buy and sell, simulated cross-browser portfolio sync, "
         "invitation acceptance, sample-only precedence and immediate revocation, "
         "sample-only sign-in and portfolio isolation, waitlist retries, no-script fallback, "
-        "small-screen feedback, first-visit guide, "
+        "small-screen account retries and feedback, first-visit guide, "
         "404 page, offline backtest CSV, strategy filters, chart controls and three viewport widths."
     )
 

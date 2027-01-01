@@ -15,8 +15,8 @@
     <a class="text-link" href="{{ url_for('account.reset') }}">I already have a code</a>
   {% else %}
     <h1>Reset your password</h1>
-    {% if requested %}<p role="status">If an account matches that email, check its inbox for a recovery code.</p>{% endif %}
-    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    {% if requested %}<p role="status" tabindex="-1" autofocus>If an account matches that email, check its inbox for a recovery code.</p>{% endif %}
+    {% if error %}<p class="alert" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
     <form method="post" action="{{ url_for('account.reset') }}">
       <input type="hidden" name="csrf" value="{{ csrf() }}">
       <label>Email<input name="email" type="email" value="{{ email|default('') }}" maxlength="254" autocomplete="email" required></label>
