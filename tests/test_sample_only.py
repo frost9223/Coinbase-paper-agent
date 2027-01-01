@@ -11,6 +11,8 @@ from flask import Flask
 
 from northsignal import analytics, install
 from test_platform import PlatformCase
+from northsignal.db import accounts
+from werkzeug.security import generate_password_hash
 from web import app
 
 
@@ -162,6 +164,71 @@ class SampleOnlyTests(PlatformCase):
                     for path in ("/analytics", "/strategy-lab"):
                         self.assertEqual(self.c.get(path, query_string=query).status_code, 400)
                     snapshot.assert_not_called()
+
+    def test_existing_password_sign_in_remains_available_during_mail_outage(self):
+        """A mail outage disables recovery, not existing password sessions."""
+        # Seed only disposable synthetic data; no registration, email, or provider call.
+        fixtures = (
+            ("unverified-fixture@example.invalid", "unverified", None),
+            ("verified-fixture@example.invalid", "verified", 1735732800),
+        )
+        password = "a fictional test passphrase"
+        with self.db.begin() as conn:
+            for email, account_id, verified_at in fixtures:
+                conn.execute(accounts.insert().values(
+                    id=account_id, email=email, password_hash=generate_password_hash(password),
+                    verified_at=verified_at,
+                ))
+
+        for config in (
+            {"MAIL_MODE": "off"},
+            {"MAIL_MODE": "mailersend", "MAIL_FROM": "fixture@example.invalid", "MAILERSEND_API_TOKEN": ""},
+        ):
+            for email, account_id, verified_at in fixtures:
+                with (
+                    self.subTest(config=config["MAIL_MODE"], account=account_id),
+                    patch.dict(app.config, config),
+                    patch("northsignal.account_mail.queue",
+                          side_effect=AssertionError("Unexpected outgoing mail")) as queue,
+                    patch("requests.sessions.Session.request",
+                          side_effect=AssertionError("Unexpected provider HTTP request")),
+                ):
+                    # Use a fresh browser-equivalent session for every combination.
+                    self.c = app.test_client()
+                    login = self.c.get("/login")
+                    self.assertEqual(login.status_code, 200)
+                    self.assertNotIn(b'href="/forgot-password"', login.data)
+                    self.assertIn(b"<h1>Sign in</h1>", login.data)
+                    self.assertEqual(self.c.get("/account").status_code, 302)
+                    csrf = self.csrf("/login")
+                    rejected = self.c.post("/login", data={
+                        "email": email, "password": "incorrect-fixture", "csrf": csrf,
+                    })
+                    self.assertEqual(rejected.status_code, 401)
+                    self.assertEqual(self.c.get("/account").status_code, 302)
+                    accepted = self.c.post("/login", data={
+                        "email": email, "password": password, "csrf": csrf,
+                    })
+                    self.assertEqual(accepted.status_code, 303)
+                    self.assertTrue(accepted.headers["Location"].endswith("/account"))
+                    page = self.c.get("/account")
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn(email.encode(), page.data)
+                    if verified_at is None:
+                        self.assertIn(b"Email verification is offline.", page.data)
+                    else:
+                        self.assertIn(b"Email verified.", page.data)
+                    with self.c.session_transaction() as session:
+                        self.assertEqual(session["account_id"], account_id)
+                    for path in ("/forgot-password", "/reset-password"):
+                        recovery = self.c.get(path)
+                        self.assertEqual(recovery.status_code, 503)
+                        self.assertIn(b"Account email is temporarily unavailable.", recovery.data)
+                    with self.db.connect() as conn:
+                        record = conn.execute(accounts.select().where(
+                            accounts.c.id == account_id)).mappings().one()
+                        self.assertEqual(record["verified_at"], verified_at)
+                    queue.assert_not_called()
 
     def test_stale_recovery_forms_fail_closed_when_email_goes_offline(self):
         # Load the recovery form while the fixture is configured. No code is
