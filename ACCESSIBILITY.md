@@ -31,7 +31,9 @@ reach **Verify email** without scrolling sideways.
 - **AI Analytics** summarizes the first and last closing prices and the largest
   decline under **Reading this window**.
 - **Strategy Lab** lists returns, drawdown, and fills in the
-  **Simulated strategy outcomes** table.
+  **Simulated strategy outcomes** table. On narrow screens, Tab to the named
+  table region and use Left or Right to scroll across columns. The **What each
+  plan includes** pricing comparison supports the same controls.
 - **Paper trading** and **Backtest** equity charts lack point-by-point keyboard
   navigation. On the paper dashboard, use **Download equity CSV** to review
   recorded portfolio values. For a backtest, review the results summary and the

@@ -9,7 +9,7 @@
 {% else %}<p>Compare strategies on sample data for free. Premium brings historical Coinbase candles to Analytics and Strategy Lab.</p>{% endif %}</div>
 {% include "_plans.html" %}
 <section class="band" aria-labelledby="compare-heading"><div class="section-title"><h2 id="compare-heading">Compare plans</h2></div>
-<div class="panel table-wrap"><table class="compare"><caption class="sr-only">What each plan includes</caption>
+<div class="panel table-wrap" role="region" aria-labelledby="plan-comparison-caption" tabindex="0"><table class="compare"><caption class="sr-only" id="plan-comparison-caption">What each plan includes</caption>
 <thead><tr><th scope="col">Feature</th><th scope="col">Free</th><th scope="col">Premium</th></tr></thead>
 <tbody>
 {% for feature, premium_only in [
