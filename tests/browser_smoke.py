@@ -80,6 +80,47 @@ def check_research_chart_touch(browser, origin, errors):
         expect(output).to_have_text(label(239))
 
 
+
+def check_comparison_keyboard_scroll(app, browser, origin, errors):
+    """Sample-only comparison tables have a named, explicit keyboard scroll area."""
+    with patch.dict(app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False):
+        for width in (320, 390):
+            with browser.new_context(
+                viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True
+            ) as phone:
+                phone.route(
+                    "**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort()
+                )
+                page = phone.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                for path, preceding, name in (
+                    ("/strategy-lab", page.get_by_role("button", name="Compare strategies"),
+                     "Simulated strategy outcomes"),
+                    ("/pricing", page.get_by_role("link", name="Join the waitlist", exact=True),
+                     "What each plan includes"),
+                ):
+                    assert page.goto(origin + path).ok
+                    region = page.get_by_role("region", name=name, exact=True)
+                    expect(region.get_by_role("table", name=name, exact=True)).to_be_visible()
+                    # Don't rely on newer Chromium's automatic scroll-container focus.
+                    expect(region).to_have_attribute("tabindex", "0")
+                    assert region.evaluate("el => el.scrollWidth > el.clientWidth")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    preceding.focus()
+                    page.keyboard.press("Tab")
+                    expect(region).to_be_focused()
+                    page.keyboard.press("ArrowRight")
+                    assert region.evaluate("""el => new Promise(resolve => {
+                        const deadline = performance.now() + 1000;
+                        function check() {
+                            if (el.scrollLeft > 0) resolve(true);
+                            else if (performance.now() > deadline) resolve(false);
+                            else requestAnimationFrame(check);
+                        }
+                        check();
+                    })"""), (path, width, "ArrowRight must scroll the focused region")
+
+
 def original_app(directory):
     spec = importlib.util.spec_from_file_location("original_paper_web", Path(directory) / "web.py")
     module = importlib.util.module_from_spec(spec)
@@ -735,6 +776,7 @@ def run(tmp):
             page.keyboard.press("Home")
             expect(page.locator("output")).to_contain_text("UTC")
             check_research_chart_touch(browser, origin, errors)
+            check_comparison_keyboard_scroll(app, browser, origin, errors)
             check_form_retries(app, browser, origin, errors)
             check_account_retries(app, browser, origin, errors)
             assert not errors, errors
