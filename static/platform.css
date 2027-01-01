@@ -435,6 +435,9 @@ th:first-child {
 .auth .eyebrow {
   margin-top: 0;
 }
+.account-email {
+  overflow-wrap: anywhere;
+}
 .beta-access {
   border-block: 1px solid var(--line);
   margin: 1.35rem 0;

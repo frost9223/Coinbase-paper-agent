@@ -17,6 +17,15 @@ You don't need to know which accessibility standard applies.
 - Selected values appear as text near the chart. The page marks this text for
   screen readers to announce when it changes.
 
+## Correct an account form
+
+If sign-in, registration or a password reset fails, focus moves to the
+message above the form. Press **Tab** to reach the email field. Check the
+address and re-enter any password or code. The form leaves these sensitive
+fields blank. On the account page, long email addresses wrap so you can
+reach **Verify email** without scrolling sideways.
+[View an example with a test address on a 320-pixel screen](docs/images/account-retry-320.png).
+
 ## Alternatives to visual charts
 
 - **AI Analytics** summarizes the first and last closing prices and the largest

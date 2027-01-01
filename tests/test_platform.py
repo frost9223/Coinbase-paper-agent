@@ -225,6 +225,22 @@ class PlatformTests(PlatformCase):
         )
         self.assertEqual(self.c.post("/login", data={**fields, "csrf": token}).status_code, 303)
 
+    def test_auth_retry_email_is_escaped_and_request_only(self):
+        token = self.csrf("/login")
+        for path in ("/login", "/register"):
+            fields = dict(email="Sam&Lee@example.invalid", password="Q4t-short", csrf=token)
+            res = self.c.post(path, data=fields)
+            self.assertEqual(res.status_code, 401 if path == "/login" else 400)
+            self.assertIn(b'value="Sam&amp;Lee@example.invalid"', res.data)
+            self.assertNotIn(fields["password"].encode(), res.data)
+            self.assertIn("no-store", res.headers["Cache-Control"])
+            self.assertNotIn(b"Sam&amp;Lee", self.c.get(path).data)
+            # An oversized address must not turn into a different address on retry.
+            fields["email"] = "x" * 254 + "@example.invalid"
+            res = self.c.post(path, data=fields)
+            self.assertEqual(res.status_code, 400)
+            self.assertNotIn(b"x" * 254, res.data)
+
     def test_registration_validation_and_duplicate(self):
         self.register()
         token = self.csrf("/account")
@@ -531,6 +547,11 @@ class PlatformTests(PlatformCase):
 
         def ask(email):
             return self.c.post("/forgot-password", data={"email": email, "csrf": token})
+
+        oversized = ask("x" * 254 + "@example.invalid")
+        self.assertEqual(oversized.status_code, 200)
+        self.assertIn(b"If an account matches", oversized.data)
+        self.assertNotIn(b"x" * 254, oversized.data)
 
         for email in ["missing@example.invalid"] + ["qa@example.invalid"] * 8:
             result = ask(email)

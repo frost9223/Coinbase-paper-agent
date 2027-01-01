@@ -53,6 +53,11 @@ def identity_scope(prefix, value):
     return prefix + digest
 
 
+def retry_email(address):
+    # Never prefill a different address by truncating an oversized submission.
+    return address if len(address) <= 254 else ""
+
+
 def authenticate(mode):
     if not current_app.secret_key:
         return render_template(
@@ -65,22 +70,23 @@ def authenticate(mode):
     if request.method == "GET":
         return render_template("auth.html", mode=mode)
     require_csrf()
-    email = request.form.get("email", "").strip().lower()
+    submitted_email = request.form.get("email", "").strip()
+    email = submitted_email.lower()
     password = request.form.get("password", "")
+
+    def problem(message, status):
+        return render_template("auth.html", mode=mode, error=message, email=retry_email(submitted_email)), status
+
     if not reserve(identity_scope("ip:", request.remote_addr or "local"), 30, 900):
-        return render_template(
-            "auth.html", mode=mode, error="Too many attempts. Try again in 15 minutes."
-        ), 429
+        return problem("Too many attempts. Try again in 15 minutes.", 429)
     if len(email) > 254 or not EMAIL.fullmatch(email) or not 1 <= len(password) <= 128:
-        return render_template("auth.html", mode=mode, error="Check your email and password."), 400
+        return problem("Check your email and password.", 400)
     if mode == "register":
         version = 0
         if not account_mail.single_mailbox(email):
-            return render_template("auth.html", mode=mode, error="Enter one valid email address."), 400
+            return problem("Enter one valid email address.", 400)
         if len(password) < 12:
-            return render_template(
-                "auth.html", mode=mode, error="Use at least 12 characters for your password."
-            ), 400
+            return problem("Use at least 12 characters for your password.", 400)
         account_id = uuid.uuid4().hex
         try:
             with engine().begin() as conn:
@@ -92,14 +98,10 @@ def authenticate(mode):
                 if account_mail.configured():
                     account_mail.queue(conn, email, "verify")
         except sa.exc.IntegrityError:
-            return render_template(
-                "auth.html", mode=mode, error="Unable to create this account. Try signing in."
-            ), 409
+            return problem("Unable to create this account. Try signing in.", 409)
     else:
         if not reserve(identity_scope("email:", email), 10, 900):
-            return render_template(
-                "auth.html", mode=mode, error="Too many attempts. Try again in 15 minutes."
-            ), 429
+            return problem("Too many attempts. Try again in 15 minutes.", 429)
         with engine().connect() as conn:
             account = (
                 conn.execute(sa.select(accounts).where(accounts.c.email == email)).mappings().first()
@@ -108,7 +110,7 @@ def authenticate(mode):
             not check_password_hash(account["password_hash"] if account else DUMMY, password)
             or not account
         ):
-            return render_template("auth.html", mode=mode, error="Check your email and password."), 401
+            return problem("Check your email and password.", 401)
         account_id = account["id"]
         version = account["session_version"]
     session.clear()
@@ -309,7 +311,7 @@ def forgot():
         with engine().begin() as conn:
             account_mail.queue(conn, email, "reset")
     # The same response and asynchronous delivery path for known, missing and throttled addresses.
-    return render_template("recovery.html", stage="reset", email=email[:254], requested=True)
+    return render_template("recovery.html", stage="reset", email=retry_email(email), requested=True)
 
 
 @pages.route("/reset-password", methods=["GET", "POST"])
@@ -321,7 +323,9 @@ def reset():
     email = request.form.get("email", "").strip().lower()
     password = request.form.get("password", "")
     if len(email) > 254 or not EMAIL.fullmatch(email):
-        return render_template("recovery.html", stage="reset", error="Check your email and code."), 400
+        return render_template(
+            "recovery.html", stage="reset", email=retry_email(email), error="Check your email and code."
+        ), 400
     if not allow_code_attempt("reset", email, 10):
         return render_template(
             "recovery.html",

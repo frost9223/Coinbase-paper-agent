@@ -1,10 +1,10 @@
 {% extends "base.html" %}{% block title %}Your account · North Signal{% endblock %}
-{% block body %}<section class="panel auth"><p class="eyebrow">Research membership</p><h1>Your account</h1><p>{{ g.account.email }}</p>
+{% block body %}<section class="panel auth"><p class="eyebrow">Research membership</p><h1>Your account</h1><p class="account-email">{{ g.account.email }}</p>
 {% if session.get('bridge_until') %}
 <p>You signed in through your paper portfolio. <a href="{{ url_for('account.login') }}">Sign in with your North Signal password</a> to change your account or manage a subscription.</p>
 {% if mail_enabled %}<p>Need to set a password? Sign out first, then choose <strong>Forgot your password?</strong> on the sign-in page.</p>{% endif %}
 {% endif %}
-{% if message %}<p class="alert" role="status">{{ message }}</p>{% endif %}
+{% if message %}<p class="alert" role="status"{% if request.method == "POST" %} tabindex="-1" autofocus{% endif %}>{{ message }}</p>{% endif %}
 {% if g.account.verified_at %}<p>Email verified.</p>
 {% elif mail_enabled %}
 <h2>Verify your email</h2><p>Enter the code from your inbox. The code is valid for 24 hours.</p>
