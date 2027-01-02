@@ -79,7 +79,7 @@ def check_paused_email(app, run, origin, executable):
             assert failures == [steps[expected]], report.text(origin)
         else:
             assert forms <= {path for _, path in requests}, requests
-            assert len(report.rows) == 9 and all(row[1] == "PASS" for row in report.rows), report.text(origin)
+            assert len(report.rows) == 10 and all(row[1] == "PASS" for row in report.rows), report.text(origin)
             assert steps[expected] in [row[0] for row in report.rows]
     print("PASS  Paused email checks used only GET and rejected mismatches, generic 503s and redirects.")
 
@@ -158,14 +158,39 @@ def main():
             print("PASS  A malformed backup was reported as a structured step failure.")
 
             for sample, invite, mail, steps in (
-                (True, False, "local", 8), (True, False, "off", 8),
-                (False, True, "local", 9), (True, True, "local", 9),
+                (True, False, "local", 9), (True, False, "off", 9),
+                (False, True, "local", 9), (True, True, "local", 10),
             ):
                 with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite, MAIL_MODE=mail):
                     report = live_smoke.run(origin, 20, executable, None,
                                             sample_only=sample, invite_only=invite)
                 print(report.text(origin))
                 assert len(report.rows) == steps and all(row[1] == "PASS" for row in report.rows)
+
+            # Deliberately strip the focus contract while keeping guest content healthy.
+            # The live smoke must fail, independently of Chromium's implicit scroll focus.
+            source = web.app.jinja_env.loader.get_source
+            for filename, caption in (("research.html", "strategy-outcomes-caption"),
+                                      ("pricing.html", "plan-comparison-caption")):
+                def broken(env, template):
+                    text, path, current = source(env, template)
+                    if template == filename:
+                        label = f'aria-labelledby="{caption}" tabindex="0"'
+                        assert label in text
+                        text = text.replace(label, f'aria-labelledby="{caption}"')
+                    return text, path, current
+
+                web.app.jinja_env.cache.clear()
+                try:
+                    with (patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False, MAIL_MODE="off"),
+                          patch.object(web.app.jinja_env.loader, "get_source", broken)):
+                        bad = live_smoke.run(origin, 20, executable, None, sample_only=True)
+                    assert [name for name, result, _, _ in bad.rows if result == "FAIL"] == [
+                        "Narrow comparison tables support keyboard scrolling"
+                    ], bad.text(origin)
+                finally:
+                    web.app.jinja_env.cache.clear()
+            print("PASS  Missing tabindex on either comparison region failed the guest check.")
 
             check_paused_email(web.app, live_smoke.run, origin, executable)
 

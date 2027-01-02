@@ -161,6 +161,60 @@ def check_account_email(page, request, origin, *, offline):
                        fields=("Email", "Recovery code", "New password"))
 
 
+def check_comparison_keyboard_scroll(report, page, origin):
+    """Use the deployed guest interface, without submitting a form."""
+    blocked = []
+
+    def guest_get_only(route):
+        req = route.request
+        path = urllib.parse.urlsplit(req.url).path
+        if (req.method != "GET" or not req.url.startswith(origin + "/")
+                or path.startswith(("/market/", "/quote/", "/signal/"))):
+            blocked.append((req.method, path))
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/*", guest_get_only)
+    try:
+        with report.step("Narrow comparison tables support keyboard scrolling"):
+            for width in (320, 390):
+                page.set_viewport_size({"width": width, "height": PHONE["height"]})
+                for path, preceding, name in (
+                    ("/strategy-lab?source=sample", page.get_by_role("button", name="Compare strategies"),
+                     "Simulated strategy outcomes"),
+                    ("/pricing", page.get_by_role("link", name="Join the waitlist", exact=True),
+                     "What each plan includes"),
+                ):
+                    assert page.goto(origin + path).ok, (path, width)
+                    assert page.evaluate("innerWidth") == width, (path, width, "viewport")
+                    if path.startswith("/strategy-lab"):
+                        expect(page.locator(".report-heading .tag")).to_have_text("Synthetic demo")
+                    region = page.get_by_role("region", name=name, exact=True)
+                    expect(region.get_by_role("table", name=name, exact=True)).to_be_visible()
+                    expect(region).to_have_attribute("tabindex", "0")
+                    assert region.evaluate("el => el.scrollWidth > el.clientWidth"), (path, width, "table overflow")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width, "document overflow")
+                    preceding.focus()
+                    page.keyboard.press("Tab")
+                    expect(region).to_be_focused()
+                    page.keyboard.press("ArrowRight")
+                    assert region.evaluate("""el => new Promise(resolve => {
+                        const deadline = performance.now() + 1000;
+                        function check() {
+                            if (el.scrollLeft > 0) resolve(true);
+                            else if (performance.now() > deadline) resolve(false);
+                            else requestAnimationFrame(check);
+                        }
+                        check();
+                    })"""), (path, width, "ArrowRight must scroll the focused region")
+            assert not blocked, blocked
+
+    finally:
+        page.unroute("**/*", guest_get_only)
+        page.set_viewport_size(PHONE)
+
+
 def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only, account_email):
     heading = "Paper trading is paused" if sample_only else "Invitation required"
     with report.step(f"{heading} and the simulator is absent"):
@@ -196,6 +250,8 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
         for path in ("/analytics", "/strategy-lab"):
             assert page.goto(origin + path).status == 200
             expect(page.locator(".report-heading .tag")).to_have_text("Synthetic demo")
+    if sample_only:
+        check_comparison_keyboard_scroll(report, page, origin)
     with report.step("Market feeds, backtests and Coinbase reports refuse direct access"):
         for path in (
             "/quote/BTC-USD", "/signal/BTC-USD", "/market/BTC-USD", "/backtest?run=1",
