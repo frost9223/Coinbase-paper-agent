@@ -13,7 +13,10 @@ NORTH_BETA_INVITE_ONLY=1. Use both while invitations are available and trading
 is paused. Invitation checks open the account and password recovery forms without
 submitting them. Before invitations, add --account-email offline or available
 to --sample-only to check the expected recovery pages without requesting a code.
-These checks cannot verify delivery to a mailbox.
+These checks cannot verify delivery to a mailbox. Restricted browser requests are
+limited to same-origin guest pages and static assets; redirects, unexpected
+requests and WebSockets are blocked. Direct market denial probes are exercised
+only by the disposable local fixture, never this hosted check.
 """
 
 import argparse
@@ -50,6 +53,9 @@ class Report:
             raise StepFailed(name) from error
         self.rows.append((name, "PASS", time.monotonic() - started, ""))
 
+    def skip(self, name, detail):
+        self.rows.append((name, "SKIP", 0, detail))
+
     def text(self, origin):
         width = max(len(row[0]) for row in self.rows)
         lines = [f"Live paper-flow check of {origin}"]
@@ -59,8 +65,10 @@ class Report:
 
     def markdown(self, origin):
         failed = any(row[1] == "FAIL" for row in self.rows)
+        skipped = any(row[1] == "SKIP" for row in self.rows)
+        result = "FAILED" if failed else "passed (with skipped checks)" if skipped else "passed"
         lines = [
-            f"### Live paper-flow check: {'FAILED' if failed else 'passed'}",
+            f"### Live paper-flow check: {result}",
             f"Site: `{origin}`",
             "",
             "| Step | Result | Seconds | Detail |",
@@ -77,7 +85,7 @@ def wake(request, origin, patience):
     last = "no answer"
     while True:
         try:
-            response = request.get(origin + "/health", timeout=20000)
+            response = request.get(origin + "/health", timeout=20000, max_redirects=0)
             last = f"HTTP {response.status}"
             if response.ok:
                 return
@@ -89,7 +97,7 @@ def wake(request, origin, patience):
 
 
 def image_ok(request, origin, path, kind):
-    response = request.get(origin + path, timeout=20000)
+    response = request.get(origin + path, timeout=20000, max_redirects=0)
     assert response.ok, f"{path} answered HTTP {response.status}"
     content = response.headers.get("content-type", "")
     assert content.startswith("image/") and kind in content, f"{path} content type was {content!r}"
@@ -111,7 +119,7 @@ def check_legal(report, page, request, origin):
         expect(page.locator(".ns-disclaimer")).to_contain_text(
             "Paper trading only — not financial advice.")
         for path, heading in (("/terms", "Terms of Use"), ("/privacy", "Privacy Policy")):
-            response = request.get(origin + path, timeout=20000)
+            response = request.get(origin + path, timeout=20000, max_redirects=0)
             assert response.ok, f"{path} answered HTTP {response.status}"
             assert f"<h1>{heading}</h1>" in response.text(), f"{path} is missing its heading"
 
@@ -161,7 +169,88 @@ def check_account_email(page, request, origin, *, offline):
                        fields=("Email", "Recovery code", "New password"))
 
 
-def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only, account_email):
+def install_restricted_browser_guard(context, origin, problems):
+    """Fail closed before dispatch on every restricted guest browser request."""
+    pages = {"/paper", "/pricing", "/analytics", "/strategy-lab", "/login",
+             "/register", "/forgot-password", "/reset-password", "/terms", "/privacy",
+             "/favicon.ico", "/apple-touch-icon.png"}
+    allowed_queries = {"", "source=sample"}
+
+    def guest_get_only(route):
+        req = route.request
+        url = urllib.parse.urlsplit(req.url)
+        same_origin = f"{url.scheme}://{url.netloc}" == origin
+        # Only data-free page queries and same-origin static files are expected.
+        # Never let a browser request a direct feed, backtest or historical report.
+        page = url.path in pages and (
+            url.query in allowed_queries if url.path in ("/analytics", "/strategy-lab")
+            else not url.query
+        )
+        static = url.path.startswith("/static/") and "%" not in url.path
+        if req.method != "GET" or not same_origin or not (page or static):
+            problems.append(f"blocked unexpected guest request {req.method} {url.path}")
+            route.abort()
+            return
+        # Playwright does not re-route every request in a redirect chain.
+        # Fetch just this allowed URL, never follow a server redirect.
+        try:
+            response = route.fetch(max_redirects=0)
+            if 300 <= response.status < 400:
+                problems.append(f"blocked guest redirect from {url.path}")
+                route.abort()
+            else:
+                route.fulfill(response=response)
+        except PlaywrightError:
+            problems.append(f"guest request failed for {url.path}")
+            route.abort()
+
+    def block_socket(_socket):
+        problems.append("blocked unexpected guest WebSocket")
+        # No connect_to_server call: Playwright mocks the socket locally.
+
+    context.route("**/*", guest_get_only)
+    context.route_web_socket("**/*", block_socket)
+
+
+def check_comparison_keyboard_scroll(report, page, origin):
+    """Use the deployed guest interface, without submitting a form."""
+    try:
+        with report.step("Narrow comparison tables support keyboard scrolling"):
+            for width in (320, 390):
+                page.set_viewport_size({"width": width, "height": PHONE["height"]})
+                for path, preceding, name in (
+                    ("/strategy-lab?source=sample", page.get_by_role("button", name="Compare strategies"),
+                     "Simulated strategy outcomes"),
+                    ("/pricing", page.get_by_role("link", name="Join the waitlist", exact=True),
+                     "What each plan includes"),
+                ):
+                    assert page.goto(origin + path).ok, (path, width)
+                    assert page.evaluate("innerWidth") == width, (path, width, "viewport")
+                    if path.startswith("/strategy-lab"):
+                        expect(page.locator(".report-heading .tag")).to_have_text("Synthetic demo")
+                    region = page.get_by_role("region", name=name, exact=True)
+                    expect(region.get_by_role("table", name=name, exact=True)).to_be_visible()
+                    expect(region).to_have_attribute("tabindex", "0")
+                    assert region.evaluate("el => el.scrollWidth > el.clientWidth"), (path, width, "table overflow")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width, "document overflow")
+                    preceding.focus()
+                    page.keyboard.press("Tab")
+                    expect(region).to_be_focused()
+                    page.keyboard.press("ArrowRight")
+                    assert region.evaluate("""el => new Promise(resolve => {
+                        const deadline = performance.now() + 1000;
+                        function check() {
+                            if (el.scrollLeft > 0) resolve(true);
+                            else if (performance.now() > deadline) resolve(false);
+                            else requestAnimationFrame(check);
+                        }
+                        check();
+                    })"""), (path, width, "ArrowRight must scroll the focused region")
+    finally:
+        page.set_viewport_size(PHONE)
+
+
+def check_restricted_guest(report, page, request, origin, *, sample_only, invite_only, account_email, probe_denials):
     heading = "Paper trading is paused" if sample_only else "Invitation required"
     with report.step(f"{heading} and the simulator is absent"):
         assert page.goto(origin + "/paper").status == 200
@@ -196,30 +285,44 @@ def check_restricted_guest(report, page, request, origin, *, sample_only, invite
         for path in ("/analytics", "/strategy-lab"):
             assert page.goto(origin + path).status == 200
             expect(page.locator(".report-heading .tag")).to_have_text("Synthetic demo")
-    with report.step("Market feeds, backtests and Coinbase reports refuse direct access"):
-        for path in (
-            "/quote/BTC-USD", "/signal/BTC-USD", "/market/BTC-USD", "/backtest?run=1",
-            "/analytics?source=coinbase", "/strategy-lab?source=coinbase",
-        ):
-            response = request.get(origin + path, timeout=20000, max_redirects=0)
-            assert response.status == 403, f"{path} answered HTTP {response.status}, expected 403"
+    if sample_only:
+        check_comparison_keyboard_scroll(report, page, origin)
+    denial_step = "Market feeds, backtests and Coinbase reports refuse direct access"
+    if probe_denials:
+        with report.step(denial_step):
+            for path in (
+                "/quote/BTC-USD", "/signal/BTC-USD", "/market/BTC-USD", "/backtest?run=1",
+                "/analytics?source=coinbase", "/strategy-lab?source=coinbase",
+            ):
+                response = request.get(origin + path, timeout=20000, max_redirects=0)
+                assert response.status == 403, f"{path} answered HTTP {response.status}, expected 403"
+    else:
+        report.skip(denial_step, "Hosted check: active market probes are not sent; require separate authorization.")
 
 
-def run(origin, patience, executable, screenshot, *, sample_only=False, invite_only=False, account_email="auto"):
+def run(origin, patience, executable, screenshot, *, sample_only=False, invite_only=False,
+        account_email="auto", probe_denials=False):
     if not __debug__:
         raise RuntimeError("Live checks require Python assertions")
     if account_email != "auto" and (
         account_email not in {"offline", "available"} or not sample_only or invite_only
     ):
         raise ValueError("Account email checks require sample-only mode with invitations off")
+    if probe_denials and (
+        not (sample_only or invite_only) or urllib.parse.urlsplit(origin).hostname != "127.0.0.1"
+    ):
+        raise ValueError("Market denial probes are only for the disposable local fixture")
     report = Report()
     problems = []
     with sync_playwright() as pw:
         request = pw.request.new_context()
         browser = pw.chromium.launch(executable_path=executable or None)
         context = browser.new_context(
-            viewport=PHONE, is_mobile=True, has_touch=True, accept_downloads=True
+            viewport=PHONE, is_mobile=True, has_touch=True, accept_downloads=True,
+            service_workers="block" if sample_only or invite_only else "allow",
         )
+        if sample_only or invite_only:
+            install_restricted_browser_guard(context, origin, problems)
         page = context.new_page()
         page.set_default_timeout(45000)
         seen = []
@@ -242,17 +345,9 @@ def run(origin, patience, executable, screenshot, *, sample_only=False, invite_o
                 image_ok(request, origin, "/favicon.ico", "icon")
                 image_ok(request, origin, "/apple-touch-icon.png", "png")
             if sample_only or invite_only:
-                # Explicit denial probes use the separate API client. The guest UI
-                # must never request prices, even if the server refuses the request.
-                def note_feed(req):
-                    path = urllib.parse.urlsplit(req.url).path
-                    if path.startswith(("/market/", "/signal/", "/quote/")):
-                        problems.append(f"unexpected guest feed request to {path}")
-
-                page.on("request", note_feed)
                 check_restricted_guest(report, page, request, origin,
                                        sample_only=sample_only, invite_only=invite_only,
-                                       account_email=account_email)
+                                       account_email=account_email, probe_denials=probe_denials)
                 with report.step("No automatic market requests, page errors or browser HTTP 5xx"):
                     assert not problems, "; ".join(problems[:5])
                 return report
