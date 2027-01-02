@@ -58,9 +58,9 @@ and synthetic accounts. It never contacts an email provider.
 
 ## Hosted guest checks
 
-For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` for the eight checks when the simulator is paused, or omit the flag for the standard 12-step paper flow. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Add `--invite-only` when invitations are enabled, including alongside `--sample-only` during the pause. Both invitation modes run nine guest checks. Selecting the expected mode does not change the site.
+For an authorized guest check, set `SITE` to the site origin. Run `python tests/live_smoke.py "$SITE" --sample-only` when the simulator is paused, or omit the flag for the standard 12-step paper flow after separate authorization. The **Live paper-flow check** workflow has an equivalent **Expect sample-only mode** checkbox. Add `--invite-only` when invitations are enabled, including alongside `--sample-only` during the pause. Either restricted flag alone expects eight passes and one intentional skip; both flags expect nine passes and one intentional skip. The hosted restricted check blocks unexpected browser requests and never sends active direct-market denial probes. Those probes run against the disposable local fixture; verify live denial separately only with authorization. Selecting the expected mode does not change the site.
 
 Before enabling invitations, add `--account-email offline` to the sample-only check to verify
 the intended pause in recovery email. Use `--account-email available` to check the forms after
-approved configuration. Both options run nine checks without requesting a code.
+approved configuration. Both options expect nine passes and one intentional direct-market-probe skip, without requesting a code.
 See the [guest check instructions](invitation-only-beta.md#check-account-email-before-enabling-invitations).

@@ -106,6 +106,10 @@ def main():
         from northsignal import intake
         from northsignal.db import migrate
 
+        def run(*args, **kwargs):
+            probes = bool(kwargs.get("sample_only") or kwargs.get("invite_only"))
+            return live_smoke.run(*args, probe_denials=probes, **kwargs)
+
         migrate(web.app.extensions["north_db"])
         executable = os.environ.get("BROWSER_EXECUTABLE")
         server, origin = serve(web.app)
@@ -120,7 +124,7 @@ def main():
                 for module in (agent, backtest, market, web):
                     module.public = fake
                 with patch.object(intake, "TOPIC_KEYS", feedback_topics):
-                    report = live_smoke.run(origin, 20, executable, None)
+                    report = run(origin, 20, executable, None)
                 print(report.text(origin))
                 outcomes[label] = [row[:2] for row in report.rows]
 
@@ -139,7 +143,7 @@ def main():
                 return portfolios
 
             with patch.object(live_smoke, "export_portfolios", changed_price):
-                changed = live_smoke.run(origin, 20, executable, None)
+                changed = run(origin, 20, executable, None)
             failures = [(name, detail) for name, status, _, detail in changed.rows if status == "FAIL"]
             assert downloads == 2 and failures == [
                 ("A reload keeps the portfolio", "BTC-USD trades changed after reload")
@@ -150,7 +154,7 @@ def main():
                 raise json.JSONDecodeError("invalid backup", "not json", 0)
 
             with patch.object(live_smoke, "export_portfolios", malformed_export):
-                malformed = live_smoke.run(origin, 20, executable, None)
+                malformed = run(origin, 20, executable, None)
             failures = [(name, detail) for name, status, _, detail in malformed.rows if status == "FAIL"]
             assert len(failures) == 1
             assert failures[0][0] == "Backup download holds both trades"
@@ -162,7 +166,7 @@ def main():
                 (False, True, "local", 9), (True, True, "local", 10),
             ):
                 with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite, MAIL_MODE=mail):
-                    report = live_smoke.run(origin, 20, executable, None,
+                    report = run(origin, 20, executable, None,
                                             sample_only=sample, invite_only=invite)
                 print(report.text(origin))
                 assert len(report.rows) == steps and all(row[1] == "PASS" for row in report.rows)
@@ -184,7 +188,7 @@ def main():
                 try:
                     with (patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False, MAIL_MODE="off"),
                           patch.object(web.app.jinja_env.loader, "get_source", broken)):
-                        bad = live_smoke.run(origin, 20, executable, None, sample_only=True)
+                        bad = run(origin, 20, executable, None, sample_only=True)
                     assert [name for name, result, _, _ in bad.rows if result == "FAIL"] == [
                         "Narrow comparison tables support keyboard scrolling"
                     ], bad.text(origin)
@@ -192,30 +196,30 @@ def main():
                     web.app.jinja_env.cache.clear()
             print("PASS  Missing tabindex on either comparison region failed the guest check.")
 
-            check_paused_email(web.app, live_smoke.run, origin, executable)
+            check_paused_email(web.app, run, origin, executable)
 
             for flag in ("sample_only", "invite_only"):
-                wrong_mode = live_smoke.run(origin, 20, executable, None, **{flag: True})
+                wrong_mode = run(origin, 20, executable, None, **{flag: True})
                 failures = [detail for _, status, _, detail in wrong_mode.rows if status == "FAIL"]
                 assert failures == ["the simulator is still present"], failures
                 print(f"PASS  The {flag.replace('_', '-')} check rejected an active simulator.")
 
             # A paused simulator alone cannot prove that invitations are enabled.
             with patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=False):
-                missing = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
+                missing = run(origin, 20, executable, None, sample_only=True, invite_only=True)
             failures = [detail for _, status, _, detail in missing.rows if status == "FAIL"]
             assert failures == ["the invitation panel is missing"], failures
             print("PASS  The combined check caught a missing invitation panel during the pause.")
 
             with patch.dict(web.app.config, SAMPLE_ONLY=True, BETA_INVITE_ONLY=True):
-                extra = live_smoke.run(origin, 20, executable, None, sample_only=True)
+                extra = run(origin, 20, executable, None, sample_only=True)
             failures = [detail for _, status, _, detail in extra.rows if status == "FAIL"]
             assert failures == ["unexpected invitation panel during the pause"], failures
             print("PASS  The sample-only check caught unexpectedly enabled invitations.")
 
             # Links can look correct while the account service is offline.
             with patch.dict(web.app.config, BETA_INVITE_ONLY=True, SECRET_KEY=None):
-                offline = live_smoke.run(origin, 20, executable, None, invite_only=True)
+                offline = run(origin, 20, executable, None, invite_only=True)
             failures = [detail for _, status, _, detail in offline.rows if status == "FAIL"]
             assert failures == ["/login answered HTTP 503, expected 200"], failures
             print("PASS  The invitation check caught unavailable sign-in.")
@@ -223,7 +227,7 @@ def main():
             # Signing in and registering can both work without account email.
             for sample in (False, True):
                 with patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=True, MAIL_MODE="off"):
-                    no_mail = live_smoke.run(origin, 20, executable, None, sample_only=sample, invite_only=True)
+                    no_mail = run(origin, 20, executable, None, sample_only=sample, invite_only=True)
                 failures = [detail for _, status, _, detail in no_mail.rows if status == "FAIL"]
                 assert failures == ["/forgot-password answered HTTP 503, expected 200"], failures
             print("PASS  Both invitation checks caught disabled account email.")
@@ -233,20 +237,89 @@ def main():
                     patch.dict(web.app.config, BETA_INVITE_ONLY=True, SAMPLE_ONLY=True),
                     patch.dict(web.app.view_functions, {endpoint: lambda: ("", 302, {"Location": "/login"})}),
                 ):
-                    redirect = live_smoke.run(origin, 20, executable, None, sample_only=True, invite_only=True)
+                    redirect = run(origin, 20, executable, None, sample_only=True, invite_only=True)
                 failures = [detail for _, status, _, detail in redirect.rows if status == "FAIL"]
                 assert failures == [f"{path} answered HTTP 302, expected 200"], failures
                 print(f"PASS  The combined check refused a redirect from {path}.")
 
-            # A 403 still means the guest page tried to load prices.
-            with (
-                patch.dict(web.app.config, BETA_INVITE_ONLY=True),
-                patch.object(web, "PAGE", web.PAGE + "<script>fetch('/quote/BTC-USD')</script>"),
-            ):
-                leak = live_smoke.run(origin, 20, executable, None, invite_only=True)
-            failures = [detail for _, status, _, detail in leak.rows if status == "FAIL"]
-            assert failures == ["unexpected guest feed request to /quote/BTC-USD"], failures
-            print("PASS  The invitation check caught a guest feed request even though it was refused.")
+            # A restricted browser must block requests before the server sees
+            # them, not merely detect a 403 afterward. Hosted-style mode omits
+            # the explicit direct probes even when rehearsed on loopback.
+            for sample, invite in ((True, False), (False, True)):
+                observed = []
+                remote_observed = []
+                serve_request = web.app.wsgi_app
+
+                def record(environ, start_response):
+                    observed.append((environ["REQUEST_METHOD"], environ["PATH_INFO"], environ["QUERY_STRING"]))
+                    return serve_request(environ, start_response)
+
+                def remote(environ, start_response):
+                    remote_observed.append(environ["PATH_INFO"])
+                    start_response("200 OK", [("Content-Type", "text/plain")])
+                    return [b"unexpected request"]
+
+                remote_server, remote_origin = serve(remote)
+                try:
+                    with (
+                        patch.dict(web.app.config, SAMPLE_ONLY=sample, BETA_INVITE_ONLY=invite),
+                        patch.object(web.app, "wsgi_app", record),
+                    ):
+                        healthy = live_smoke.run(origin, 20, executable, None,
+                                                 sample_only=sample, invite_only=invite)
+                        assert len([row for row in healthy.rows if row[1] == "SKIP"]) == 1
+                        assert all(row[1] in ("PASS", "SKIP") for row in healthy.rows), healthy.text(origin)
+                        assert "passed (with skipped checks)" in healthy.markdown(origin)
+                        assert not any(path.startswith(("/quote/", "/market/", "/signal/", "/backtest"))
+                                       or "source=coinbase" in query for _, path, query in observed)
+                        observed.clear()
+                        script = f"""<script>
+                        fetch('/quote/BTC-USD').catch(() => {{}});
+                        fetch('/analytics?source=coinbase').catch(() => {{}});
+                        fetch('/feedback', {{method: 'POST', body: 'fixture'}}).catch(() => {{}});
+                        fetch('{remote_origin}/cross-origin-fixture').catch(() => {{}});
+                        new WebSocket('{remote_origin.replace("http:", "ws:")}/socket-fixture');
+                        </script>"""
+                        with patch.object(web, "PAGE", web.PAGE + script):
+                            leak = live_smoke.run(origin, 20, executable, None,
+                                                  sample_only=sample, invite_only=invite)
+                        failures = [detail for _, status, _, detail in leak.rows if status == "FAIL"]
+                        assert len(failures) == 1, leak.text(origin)
+                        assert "blocked unexpected guest request GET /quote/BTC-USD" in failures[0], failures
+                        assert "blocked unexpected guest request GET /analytics" in failures[0], failures
+                        assert "blocked unexpected guest request POST /feedback" in failures[0], failures
+                        assert "blocked unexpected guest request GET /cross-origin-fixture" in failures[0], failures
+                        assert "blocked unexpected guest WebSocket" in failures[0], failures
+                        assert not any(path.startswith(("/quote/", "/market/", "/signal/", "/backtest"))
+                                       or "source=coinbase" in query or method != "GET"
+                                       for method, path, query in observed), observed
+                        assert not remote_observed, remote_observed
+
+                        # A permitted asset must not be followed to a forbidden
+                        # URL even when an allowed origin issues the redirect.
+                        static = web.app.view_functions["static"]
+                        def redirect_asset(filename):
+                            if filename == "research-chart.js":
+                                return "", 302, {"Location": "/market/BTC-USD"}
+                            return static(filename=filename)
+                        observed.clear()
+                        with patch.dict(web.app.view_functions, {"static": redirect_asset}):
+                            redirected = live_smoke.run(origin, 20, executable, None,
+                                                        sample_only=sample, invite_only=invite)
+                        assert any(row[1] == "FAIL" and "blocked guest redirect" in row[3]
+                                   for row in redirected.rows), redirected.text(origin)
+                        assert not any(path.startswith("/market/") for _, path, _ in observed), observed
+                finally:
+                    remote_server.shutdown()
+                print("PASS  Restricted guest blocked feed, historical query, POST, off-origin, WebSocket and redirect before dispatch.")
+
+            try:
+                live_smoke.run("https://example.invalid", 20, executable, None,
+                               sample_only=True, probe_denials=True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Remote denial probes must be rejected before launching a browser.")
         finally:
             server.shutdown()
     good = outcomes["prices work"]
